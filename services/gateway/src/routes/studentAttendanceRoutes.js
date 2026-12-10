@@ -346,26 +346,51 @@ router.post(['/save-manual', '/manual-save'], protect, async (req, res) => {
     const savedRecords = [];
     const notificationQueue = [];
 
+    // Pre-fetch student metadata once to eliminate N+1 student queries inside the attendance loop
+    const lookupIds = [...new Set(attendanceList.map(it => it.studentId || it.id).filter(Boolean))];
+    const lookupNames = [...new Set(attendanceList.map(it => it.name || it.studentName).filter(Boolean))];
+    const preloadedStudents = (lookupIds.length > 0 || lookupNames.length > 0)
+      ? await prisma.student.findMany({
+          where: {
+            OR: [
+              ...(lookupIds.length > 0 ? [{ id: { in: lookupIds } }, { studentId: { in: lookupIds } }] : []),
+              ...(lookupNames.length > 0 ? [{ name: { in: lookupNames, mode: 'insensitive' } }] : [])
+            ]
+          },
+          select: { id: true, studentId: true, name: true, standard: true, section: true, parentPhone: true, parentWhatsapp: true, parentEmail: true }
+        }).catch(() => [])
+      : [];
+
+    const stuById = new Map();
+    const stuByName = new Map();
+    preloadedStudents.forEach(s => {
+      if (s.id) stuById.set(s.id, s);
+      if (s.studentId) stuById.set(s.studentId, s);
+      if (s.name) stuByName.set(s.name.toLowerCase(), s);
+    });
+
+    // Resolve unique classIds once per unique standard/section combination
+    const resolvedClassCache = new Map();
+    const resolveCachedClassId = async (cId, sStd, sSec) => {
+      const cacheKey = `${cId || ''}|${sStd || ''}|${sSec || ''}`;
+      if (resolvedClassCache.has(cacheKey)) return resolvedClassCache.get(cacheKey);
+      const resId = await resolveClassId(cId, sStd, sSec);
+      resolvedClassCache.set(cacheKey, resId);
+      return resId;
+    };
+
+    const preparedItems = [];
     for (const item of attendanceList) {
       let studentName = item.name || item.studentName;
       const studentId = item.studentId || item.id || '';
       let itemStd = item.standard || standard;
       let itemSec = item.section || section;
-      
-      if (studentId && (!studentName || !itemStd || !itemSec)) {
-        const sRec = await prisma.student.findFirst({
-          where: {
-            OR: [
-              { id: studentId },
-              { studentId: studentId }
-            ]
-          }
-        }).catch(() => null);
-        if (sRec) {
-          studentName = studentName || sRec.name;
-          itemStd = itemStd || sRec.standard;
-          itemSec = itemSec || sRec.section;
-        }
+      const matchedStu = (studentId && stuById.get(studentId)) || (studentName && stuByName.get(String(studentName).toLowerCase())) || null;
+
+      if (matchedStu) {
+        studentName = studentName || matchedStu.name;
+        itemStd = itemStd || matchedStu.standard;
+        itemSec = itemSec || matchedStu.section;
       }
       if (!studentName) continue;
 
@@ -376,117 +401,111 @@ router.post(['/save-manual', '/manual-save'], protect, async (req, res) => {
       const checkOutTime = item.checkOutTime || '';
       const markedTime = item.markedTime || currentTime;
 
-      const targetClassId = await resolveClassId(
-        classId !== 'DEFAULT_CLASS' ? classId : (item.classId || null), 
-        itemStd, 
+      const targetClassId = await resolveCachedClassId(
+        classId !== 'DEFAULT_CLASS' ? classId : (item.classId || null),
+        itemStd,
         itemSec
       );
-      let record = await prisma.studentAttendance.upsert({
-        where: {
-          date_classId_studentName_session: {
+      preparedItems.push({
+        item, matchedStu, studentName: String(studentName), studentId, itemStd, itemSec,
+        rollNumber, status, remarks, checkInTime, checkOutTime, markedTime, targetClassId: String(targetClassId)
+      });
+    }
+
+    // Batch DB upserts in chunks of 25 concurrently
+    const UPSERT_BATCH = 25;
+    for (let i = 0; i < preparedItems.length; i += UPSERT_BATCH) {
+      const batch = preparedItems.slice(i, i + UPSERT_BATCH);
+      const batchResults = await Promise.all(batch.map(async (p) => {
+        let record = await prisma.studentAttendance.upsert({
+          where: {
+            date_classId_studentName_session: {
+              date: String(date),
+              classId: p.targetClassId,
+              studentName: p.studentName,
+              session: String(session)
+            }
+          },
+          update: {
+            studentId: p.studentId,
+            rollNumber: p.rollNumber,
+            status: p.status,
+            remarks: p.remarks,
+            checkInTime: p.checkInTime,
+            checkOutTime: p.checkOutTime,
+            markedTime: p.markedTime,
+            method: 'MANUAL',
+            markedBy: userName,
+            markedByRole: userRole,
+            notificationStatus: notifyParents ? 'QUEUED' : 'NONE'
+          },
+          create: {
             date: String(date),
-            classId: String(targetClassId),
-            studentName: String(studentName),
-            session: String(session)
+            classId: p.targetClassId,
+            studentId: p.studentId,
+            studentName: p.studentName,
+            rollNumber: p.rollNumber,
+            status: p.status,
+            academicYear,
+            session,
+            method: 'MANUAL',
+            checkInTime: p.checkInTime,
+            checkOutTime: p.checkOutTime,
+            markedTime: p.markedTime,
+            remarks: p.remarks,
+            markedBy: userName,
+            markedByRole: userRole,
+            notificationStatus: notifyParents ? 'QUEUED' : 'NONE'
           }
-        },
-        update: {
-          studentId,
-          rollNumber,
-          status,
-          remarks,
-          checkInTime,
-          checkOutTime,
-          markedTime,
-          method: 'MANUAL',
-          markedBy: userName,
-          markedByRole: userRole,
-          notificationStatus: notifyParents ? 'QUEUED' : 'NONE'
-        },
-        create: {
-          date: String(date),
-          classId: String(targetClassId),
-          studentId,
-          studentName: String(studentName),
-          rollNumber,
-          status,
-          academicYear,
-          session,
-          method: 'MANUAL',
-          checkInTime,
-          checkOutTime,
-          markedTime,
-          remarks,
-          markedBy: userName,
-          markedByRole: userRole,
-          notificationStatus: notifyParents ? 'QUEUED' : 'NONE'
+        }).catch(() => null);
+
+        if (!record) {
+          record = {
+            id: `ATT_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+            date: String(date),
+            classId: p.targetClassId,
+            studentId: p.studentId,
+            studentName: p.studentName,
+            rollNumber: p.rollNumber,
+            status: p.status,
+            academicYear,
+            session,
+            method: 'MANUAL',
+            checkInTime: p.checkInTime,
+            checkOutTime: p.checkOutTime,
+            markedTime: p.markedTime,
+            remarks: p.remarks,
+            markedBy: userName,
+            markedByRole: userRole,
+            notificationStatus: notifyParents ? 'QUEUED' : 'NONE'
+          };
         }
-      }).catch(() => null);
+        return { p, record };
+      }));
 
-      if (!record) {
-        record = {
-          id: `ATT_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-          date: String(date),
-          classId: String(targetClassId),
-          studentId,
-          studentName: String(studentName),
-          rollNumber,
-          status,
-          academicYear,
-          session,
-          method: 'MANUAL',
-          checkInTime,
-          checkOutTime,
-          markedTime,
-          remarks,
-          markedBy: userName,
-          markedByRole: userRole,
-          notificationStatus: notifyParents ? 'QUEUED' : 'NONE'
-        };
-      }
+      for (const { p, record } of batchResults) {
+        savedRecords.push(record);
+        if (notifyParents) {
+          const statusUpper = String(p.status).toUpperCase();
+          const shouldNotify =
+            (statusUpper === 'ABSENT' && settings.notifyOnAbsent) ||
+            (statusUpper === 'LATE' && settings.notifyOnLate) ||
+            (statusUpper === 'PRESENT' && settings.notifyOnPresent);
 
-      savedRecords.push(record);
-
-      // Parent notification trigger check
-      if (notifyParents) {
-        const statusUpper = String(status).toUpperCase();
-        const shouldNotify = 
-          (statusUpper === 'ABSENT' && settings.notifyOnAbsent) ||
-          (statusUpper === 'LATE' && settings.notifyOnLate) ||
-          (statusUpper === 'PRESENT' && settings.notifyOnPresent);
-
-        if (shouldNotify) {
-          let pPhone = item.parentPhone || '';
-          let pEmail = item.parentEmail || '';
-
-          if (!pPhone || !pEmail) {
-            try {
-              const stuObj = await prisma.student.findFirst({
-                where: {
-                  OR: [
-                    ...(studentId ? [{ id: studentId }, { studentId: studentId }] : []),
-                    { name: { equals: studentName, mode: 'insensitive' } }
-                  ]
-                },
-                select: { parentPhone: true, parentWhatsapp: true, parentEmail: true }
-              });
-              if (stuObj) {
-                pPhone = pPhone || stuObj.parentWhatsapp || stuObj.parentPhone || '';
-                pEmail = pEmail || stuObj.parentEmail || '';
-              }
-            } catch (_) {}
+          if (shouldNotify) {
+            const pPhone = p.item.parentPhone || p.matchedStu?.parentWhatsapp || p.matchedStu?.parentPhone || '';
+            const pEmail = p.item.parentEmail || p.matchedStu?.parentEmail || '';
+            notificationQueue.push({
+              attendanceId: record.id,
+              studentId: p.studentId,
+              studentName: p.studentName,
+              parentPhone: pPhone,
+              parentEmail: pEmail,
+              triggerStatus: p.status,
+              classInfo: `${p.itemStd || ''} ${p.itemSec || ''}`.trim() || 'Class',
+              time: p.checkInTime || currentTime
+            });
           }
-
-          notificationQueue.push({
-            attendanceId: record.id,
-            studentId,
-            studentName,
-            parentPhone: pPhone,
-            parentEmail: pEmail,
-            triggerStatus: status,
-            classInfo: `${itemStd || ''} ${itemSec || ''}`.trim() || 'Class',
-            time: checkInTime || currentTime
-          });
         }
       }
     }
@@ -1610,24 +1629,48 @@ router.get('/reports/low-attendance', protect, async (req, res) => {
     const settings = await getOrCreateSettings();
     const threshold = Number(req.query.threshold) || settings.lowAttendanceThreshold || 75.0;
 
-    const students = await prisma.student.findMany({
-      where: { leftSchoolStatus: false },
-      orderBy: [{ standard: 'asc' }, { rollNumber: 'asc' }]
-    });
+    const [students, groupedAttendance] = await Promise.all([
+      prisma.student.findMany({
+        where: { leftSchoolStatus: false },
+        select: {
+          studentId: true, name: true, rollNumber: true, standard: true,
+          section: true, parentName: true, parentPhone: true, parentEmail: true
+        },
+        orderBy: [{ standard: 'asc' }, { rollNumber: 'asc' }]
+      }),
+      prisma.studentAttendance.groupBy({
+        by: ['studentId', 'studentName', 'status'],
+        _count: { id: true }
+      }).catch(() => [])
+    ]);
 
-    const allRecords = await prisma.studentAttendance.findMany().catch(() => []);
+    // Build O(1) lookup maps for totals and present counts instead of scanning every attendance row
+    const statsByStudentId = new Map();
+    const statsByName = new Map();
+    for (const grp of groupedAttendance) {
+      const count = grp._count?.id || 0;
+      const isPresent = grp.status === 'Present' || grp.status === 'Late';
+      if (grp.studentId) {
+        const cur = statsByStudentId.get(grp.studentId) || { total: 0, present: 0 };
+        cur.total += count;
+        if (isPresent) cur.present += count;
+        statsByStudentId.set(grp.studentId, cur);
+      } else if (grp.studentName) {
+        const key = grp.studentName.toLowerCase();
+        const cur = statsByName.get(key) || { total: 0, present: 0 };
+        cur.total += count;
+        if (isPresent) cur.present += count;
+        statsByName.set(key, cur);
+      }
+    }
 
     const lowList = [];
 
     students.forEach(s => {
-      const records = allRecords.filter(r => 
-        (r.studentId && r.studentId === s.studentId) || 
-        (r.studentName && r.studentName.toLowerCase() === s.name.toLowerCase())
-      );
-
-      const totalMarked = records.length;
+      const stats = (s.studentId && statsByStudentId.get(s.studentId)) || statsByName.get((s.name || '').toLowerCase()) || { total: 0, present: 0 };
+      const totalMarked = stats.total;
       if (totalMarked >= 3) {
-        const presentCount = records.filter(r => r.status === 'Present' || r.status === 'Late').length;
+        const presentCount = stats.present;
         const pct = Number(((presentCount / totalMarked) * 100).toFixed(1));
 
         if (pct < threshold) {

@@ -4,7 +4,6 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import toast from 'react-hot-toast';
 import Sidebar from '../components/ui/Sidebar';
-import * as XLSX from 'xlsx';
 import {
   MonitorPlay,
   Layers,
@@ -208,10 +207,9 @@ const OnlineExamManagementPage = () => {
   const [isLoadingLogs, setIsLoadingLogs] = useState(false);
   const [attemptAuditModal, setAttemptAuditModal] = useState({ open: false, attempt: null, logs: [], isLoading: false });
 
-  // ─── Initial Load ───────────────────────────────────────────────────────
+  // ─── Initial Load (activeTab defaults to 'dashboard', so [activeTab] handles loadDashboardStats)
   useEffect(() => {
     loadClasses();
-    loadDashboardStats();
   }, []);
 
   useEffect(() => {
@@ -459,8 +457,9 @@ const OnlineExamManagementPage = () => {
   };
 
   // ─── Download Sample Question Paper Template ───────────────────────────
-  const downloadSampleTemplate = (format = 'xlsx') => {
+  const downloadSampleTemplate = async (format = 'xlsx') => {
     try {
+      const XLSX = await import('xlsx');
       const sampleQuestions = [
         {
           'Subject': 'Science',

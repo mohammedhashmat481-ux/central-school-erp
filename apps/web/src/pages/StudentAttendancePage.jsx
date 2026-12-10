@@ -51,7 +51,6 @@ import {
   GraduationCap
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
 import Sidebar from '../components/ui/Sidebar';
 import studentAttendanceService from '../services/studentAttendanceService';
@@ -780,12 +779,13 @@ export default function StudentAttendancePage() {
     }
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (!reportData || reportData.length === 0) {
       toast.error('No data available to export');
       return;
     }
     try {
+      const XLSX = await import('xlsx');
       const ws = XLSX.utils.json_to_sheet(reportData);
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'AttendanceReport');

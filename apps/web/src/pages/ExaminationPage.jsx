@@ -2749,7 +2749,7 @@ const ExaminationPage = () => {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="overflow-y-auto flex-1 border rounded-xl">
+            <div className="overflow-y-auto overflow-x-auto flex-1 border rounded-xl">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50 text-slate-700 font-black border-b uppercase sticky top-0">

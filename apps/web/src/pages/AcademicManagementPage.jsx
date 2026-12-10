@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/ui/Sidebar';
 import {
@@ -468,6 +467,7 @@ export default function AcademicManagementPage() {
       const reader = new FileReader();
       reader.onload = async (e) => {
         try {
+          const XLSX = await import('xlsx');
           const buffer = e.target.result;
           const wb = XLSX.read(buffer, { type: 'array', dense: true });
           let targetSheetName = wb.SheetNames.find(s => ['student import', 'students_roster', 'students', 'student'].includes(s.trim().toLowerCase()));
@@ -567,11 +567,13 @@ export default function AcademicManagementPage() {
   };
 
   // ── Export Filtered Roster to Excel ──
-  const handleExportRoster = () => {
+  const handleExportRoster = async () => {
     if (filteredStudents.length === 0) {
       toast.error('No students matching current filter to export');
       return;
     }
+
+    const XLSX = await import('xlsx');
 
     const exportRows = filteredStudents.map((s, idx) => ({
       'SL No': idx + 1,

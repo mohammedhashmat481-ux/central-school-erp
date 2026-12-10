@@ -1314,7 +1314,7 @@ const StudentPromotionPage = () => {
             </div>
 
             {/* Verification Table */}
-            <div className="border border-slate-200 rounded-xl max-h-64 overflow-y-auto">
+            <div className="border border-slate-200 rounded-xl max-h-64 overflow-y-auto overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-100 text-slate-700 uppercase text-[9px] font-black sticky top-0 border-b border-slate-200">
                   <tr>

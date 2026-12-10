@@ -134,10 +134,10 @@ const Sidebar = () => {
       const subTitle = words.slice(2).join(' ');
       return (
         <div className="flex flex-col min-w-0 justify-center">
-          <span className="text-sm font-black text-white tracking-tight leading-tight uppercase truncate">
+          <span className="text-sm font-black text-[#1F2937] tracking-tight leading-tight uppercase truncate">
             {mainTitle}
           </span>
-          <span className="text-[9.5px] font-extrabold text-[#93C5FD] uppercase tracking-wider leading-tight mt-0.5 line-clamp-2">
+          <span className="text-[9.5px] font-bold text-[#8A6228] uppercase tracking-wider leading-tight mt-0.5 line-clamp-2">
             {subTitle}
           </span>
         </div>
@@ -146,7 +146,7 @@ const Sidebar = () => {
 
     return (
       <div className="flex flex-col min-w-0 justify-center">
-        <span className="text-sm font-black text-white tracking-tight leading-tight uppercase truncate">
+        <span className="text-sm font-black text-[#1F2937] tracking-tight leading-tight uppercase truncate">
           {text}
         </span>
       </div>
@@ -1295,7 +1295,7 @@ const Sidebar = () => {
                   <span className="text-xs font-black text-[#1F2937] uppercase tracking-tight truncate max-w-[160px]">
                     {companyName || 'Qelvora School CRM'}
                   </span>
-                  <span className="text-[9px] font-extrabold text-[#DBEAFE] uppercase tracking-wider">
+                  <span className="text-[9px] font-bold text-[#5B6676] uppercase tracking-wider">
                     {isAdmin ? 'ADMIN NAVIGATION' : isTeacher ? 'TEACHER NAVIGATION' : 'NAVIGATION'}
                   </span>
                 </div>
@@ -1326,7 +1326,7 @@ const Sidebar = () => {
                   <span className="text-xs font-bold text-[#1F2937] truncate">
                     {user?.name || 'User'}
                   </span>
-                  <span className="text-[10px] font-extrabold text-[#DBEAFE] uppercase tracking-wider truncate">
+                  <span className="text-[10px] font-bold text-[#5B6676] uppercase tracking-wider truncate">
                     {user?.role || 'Admin'}
                   </span>
                 </div>
@@ -1425,7 +1425,7 @@ const Sidebar = () => {
                 location.pathname === '/fees' ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-bold' : 'text-[#5B6676] hover:text-[#1F2937] hover:bg-[#F3F1EA]'
               }`}
             >
-              <CreditCard className={`w-4 h-4 ${location.pathname === '/fees' ? 'text-[#DBEAFE]' : 'text-current'}`} />
+              <CreditCard className={`w-4 h-4 ${location.pathname === '/fees' ? 'text-[var(--accent)]' : 'text-current'}`} />
               <span>Fees</span>
             </Link>
 
@@ -1436,7 +1436,7 @@ const Sidebar = () => {
                 location.pathname === '/student-promotion' ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-bold' : 'text-[#5B6676] hover:text-[#1F2937] hover:bg-[#F3F1EA]'
               }`}
             >
-              <TrendingUp className={`w-4 h-4 ${location.pathname === '/student-promotion' ? 'text-[#DBEAFE]' : 'text-current'}`} />
+              <TrendingUp className={`w-4 h-4 ${location.pathname === '/student-promotion' ? 'text-[var(--accent)]' : 'text-current'}`} />
               <span>Promotion</span>
             </Link>
           </>
@@ -1452,7 +1452,7 @@ const Sidebar = () => {
                 location.pathname === '/teacher-section' ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-bold' : 'text-[#5B6676] hover:text-[#1F2937] hover:bg-[#F3F1EA]'
               }`}
             >
-              <GraduationCap className={`w-4 h-4 ${location.pathname === '/teacher-section' ? 'text-[#DBEAFE]' : 'text-current'}`} />
+              <GraduationCap className={`w-4 h-4 ${location.pathname === '/teacher-section' ? 'text-[var(--accent)]' : 'text-current'}`} />
               <span>Teacher</span>
             </Link>
 
@@ -1463,7 +1463,7 @@ const Sidebar = () => {
                 location.pathname === '/qelvora-ai' ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-bold' : 'text-[#5B6676] hover:text-[#1F2937] hover:bg-[#F3F1EA]'
               }`}
             >
-              <FileText className={`w-4 h-4 ${location.pathname === '/qelvora-ai' ? 'text-[#DBEAFE]' : 'text-current'}`} />
+              <FileText className={`w-4 h-4 ${location.pathname === '/qelvora-ai' ? 'text-[var(--accent)]' : 'text-current'}`} />
               <span>Paper AI</span>
             </Link>
 
@@ -1474,7 +1474,7 @@ const Sidebar = () => {
                 location.pathname === '/teacher-section' && tab === 'attendance' ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-bold' : 'text-[#5B6676] hover:text-[#1F2937] hover:bg-[#F3F1EA]'
               }`}
             >
-              <UserCheck className={`w-4 h-4 ${location.pathname === '/teacher-section' && tab === 'attendance' ? 'text-[#DBEAFE]' : 'text-current'}`} />
+              <UserCheck className={`w-4 h-4 ${location.pathname === '/teacher-section' && tab === 'attendance' ? 'text-[var(--accent)]' : 'text-current'}`} />
               <span>Attendance</span>
             </Link>
           </>

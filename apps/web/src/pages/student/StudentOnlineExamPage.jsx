@@ -20,6 +20,7 @@ import {
   LayoutDashboard
 } from 'lucide-react';
 import { getMyExams } from '../../services/onlineExamService';
+import Sidebar from '../../components/ui/Sidebar';
 
 const StudentOnlineExamPage = () => {
   const { user } = useAuth();
@@ -57,7 +58,9 @@ const StudentOnlineExamPage = () => {
   });
 
   return (
-    <div className="min-h-screen bg-slate-50 font-sans pb-16">
+    <div className="min-h-screen lg:h-screen w-full max-w-full overflow-x-hidden flex flex-col lg:flex-row bg-slate-50 font-sans lg:overflow-hidden">
+      <Sidebar />
+      <div className="flex-1 min-w-0 min-h-0 lg:h-screen lg:overflow-y-auto overflow-x-hidden pb-28 lg:pb-16">
       {/* ─── Hero Header ────────────────────────────────────────────────────── */}
       <div className="bg-gradient-to-r from-indigo-900 via-indigo-950 to-slate-900 text-white border-b border-indigo-800/40">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
@@ -131,9 +134,14 @@ const StudentOnlineExamPage = () => {
         {/* ─── Exams List ─────────────────────────────────────────────────────── */}
         <div className="space-y-4">
           {isLoading ? (
-            <div className="bg-white p-12 text-center rounded-2xl border border-slate-200 text-slate-400">
-              <div className="w-8 h-8 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-              <p className="font-bold text-xs">Loading assigned examinations...</p>
+            <div className="space-y-4">
+              {[1, 2].map(n => (
+                <div key={n} className="bg-white p-6 rounded-2xl border border-slate-200 animate-pulse space-y-3">
+                  <div className="h-4 w-32 bg-slate-200 rounded" />
+                  <div className="h-5 w-2/3 bg-slate-200 rounded" />
+                  <div className="h-3 w-1/2 bg-slate-100 rounded" />
+                </div>
+              ))}
             </div>
           ) : filteredExams.length === 0 ? (
             <div className="bg-white p-12 text-center rounded-2xl border border-slate-200 text-slate-400">
@@ -250,6 +258,7 @@ const StudentOnlineExamPage = () => {
             })
           )}
         </div>
+      </div>
       </div>
     </div>
   );

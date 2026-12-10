@@ -211,30 +211,43 @@ async function evaluateAttemptOnServer(attemptId, prismaClient = prisma) {
  */
 router.get('/questions/metadata', protect, async (req, res) => {
   try {
-    const questions = await prisma.onlineQuestion.findMany({
-      where: { status: { not: 'ARCHIVED' } },
-      select: { subject: true, topic: true, difficulty: true, type: true }
-    });
+    const baseWhere = { status: { not: 'ARCHIVED' } };
+    const [diffGroups, subjGroups, topicRows] = await Promise.all([
+      prisma.onlineQuestion.groupBy({ by: ['difficulty'], where: baseWhere, _count: { id: true } }),
+      prisma.onlineQuestion.groupBy({ by: ['subject'], where: baseWhere, _count: { id: true } }),
+      prisma.onlineQuestion.findMany({
+        where: { ...baseWhere, topic: { not: null } },
+        distinct: ['topic'],
+        select: { topic: true }
+      })
+    ]);
 
-    const subjects = [...new Set(questions.map(q => q.subject).filter(Boolean))].sort();
-    const topics = [...new Set(questions.map(q => q.topic).filter(Boolean))].sort();
     const difficulties = ['EASY', 'MEDIUM', 'HARD'];
-
-    const countByDifficulty = {
-      EASY: questions.filter(q => q.difficulty === 'EASY').length,
-      MEDIUM: questions.filter(q => q.difficulty === 'MEDIUM').length,
-      HARD: questions.filter(q => q.difficulty === 'HARD').length
-    };
+    const countByDifficulty = { EASY: 0, MEDIUM: 0, HARD: 0 };
+    let total = 0;
+    diffGroups.forEach(g => {
+      const cnt = g._count?.id || 0;
+      total += cnt;
+      if (g.difficulty && countByDifficulty[g.difficulty] !== undefined) {
+        countByDifficulty[g.difficulty] = cnt;
+      }
+    });
 
     const countBySubject = {};
-    subjects.forEach(s => {
-      countBySubject[s] = questions.filter(q => q.subject === s).length;
+    const subjects = [];
+    subjGroups.forEach(g => {
+      if (g.subject) {
+        subjects.push(g.subject);
+        countBySubject[g.subject] = g._count?.id || 0;
+      }
     });
+    subjects.sort();
+    const topics = topicRows.map(t => t.topic).filter(Boolean).sort();
 
     res.json({
       success: true,
       data: {
-        total: questions.length,
+        total,
         subjects,
         topics,
         difficulties,
@@ -3019,31 +3032,26 @@ router.get('/student/attempts/:attemptId/result', protect, async (req, res) => {
  */
 router.get('/analytics/dashboard', protect, async (req, res) => {
   try {
-    const [totalExams, activeExams, totalQuestions, attempts] = await Promise.all([
+    const [totalExams, activeExams, totalQuestions, aggRows] = await Promise.all([
       prisma.onlineExam.count(),
       prisma.onlineExam.count({ where: { status: { in: ['PUBLISHED', 'ACTIVE'] } } }),
       prisma.onlineQuestion.count({ where: { status: 'ACTIVE' } }),
-      prisma.onlineExamAttempt.findMany({
-        where: { status: 'EVALUATED' },
-        select: { scoreObtained: true, totalPossibleScore: true, isPassed: true }
-      })
+      prisma.$queryRaw`
+        SELECT
+          COUNT(*)::int AS "totalSubmissions",
+          COALESCE(SUM(CASE WHEN "isPassed" THEN 1 ELSE 0 END), 0)::int AS "passCount",
+          AVG(CASE WHEN "totalPossibleScore" > 0 THEN ("scoreObtained"::double precision / "totalPossibleScore") * 100 ELSE NULL END) AS "avgPct"
+        FROM "OnlineExamAttempt"
+        WHERE "status" = 'EVALUATED'
+      `
     ]);
 
-    const totalSubmissions = attempts.length;
-    let avgScorePercent = 0.0;
-    let passCount = 0;
-
-    if (totalSubmissions > 0) {
-      let totalPerc = 0;
-      attempts.forEach(a => {
-        if (a.isPassed) passCount++;
-        if (a.totalPossibleScore > 0) {
-          totalPerc += (a.scoreObtained / a.totalPossibleScore) * 100;
-        }
-      });
-      avgScorePercent = Number((totalPerc / totalSubmissions).toFixed(1));
-    }
-
+    const statsRow = aggRows?.[0] || {};
+    const totalSubmissions = Number(statsRow.totalSubmissions || 0);
+    const passCount = Number(statsRow.passCount || 0);
+    const avgScorePercent = statsRow.avgPct !== null && statsRow.avgPct !== undefined
+      ? Number(Number(statsRow.avgPct).toFixed(1))
+      : 0.0;
     const passRate = totalSubmissions > 0 ? Number(((passCount / totalSubmissions) * 100).toFixed(1)) : 0.0;
 
     res.json({

@@ -109,6 +109,12 @@ export default function TeacherDailyWorkPage() {
     return () => { isMounted = false; };
   }, [createEmptyEntry]);
 
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearchQuery(searchQuery), 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
   // Load History
   const fetchHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -117,7 +123,7 @@ export default function TeacherDailyWorkPage() {
         date: filterDate || undefined,
         standard: filterStandard !== 'All' ? filterStandard : undefined,
         subject: filterSubject !== 'All' ? filterSubject : undefined,
-        search: searchQuery.trim() || undefined,
+        search: debouncedSearchQuery.trim() || undefined,
         page: historyPage,
         limit: historyLimit
       });
@@ -131,7 +137,7 @@ export default function TeacherDailyWorkPage() {
     } finally {
       setHistoryLoading(false);
     }
-  }, [filterDate, filterStandard, filterSubject, searchQuery, historyPage, historyLimit]);
+  }, [filterDate, filterStandard, filterSubject, debouncedSearchQuery, historyPage, historyLimit]);
 
   useEffect(() => {
     fetchHistory();

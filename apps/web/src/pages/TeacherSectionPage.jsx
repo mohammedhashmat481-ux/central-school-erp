@@ -1,5 +1,5 @@
 import { confirmModal } from '../context/ModalContext';
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useLocation, useNavigate, Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
@@ -204,8 +204,8 @@ const TeacherSectionPage = () => {
 
         if (examRes?.status && Array.isArray(examRes.data)) {
           setExamList(examRes.data);
-          if (examRes.data.length > 0 && !selectedExamId) {
-            setSelectedExamId(examRes.data[0].id);
+          if (examRes.data.length > 0) {
+            setSelectedExamId(prev => prev || examRes.data[0].id);
           }
         }
 
@@ -254,45 +254,6 @@ const TeacherSectionPage = () => {
           }
         }
 
-        if (activeTab === 'attendance') {
-          fetchDetails(prof.data.employeeId || prof.data.employee_id || "EMP002");
-        }
-
-        if (activeTab === 'feedback') {
-          setLoadingFeedback(true);
-          try {
-            const feedRes = await getTeacherFeedbackAnalytics();
-            if (feedRes?.status) {
-              setFeedbackAnalytics(feedRes.data);
-            }
-          } catch (feedErr) {
-            console.error('Failed to load teacher feedback analytics:', feedErr);
-          } finally {
-            setLoadingFeedback(false);
-          }
-        }
-
-        if (activeTab === 'homework') {
-          setLoadingHomework(true);
-          try {
-            const hwRes = await getHomeworkList();
-            if (hwRes?.status && Array.isArray(hwRes.data)) {
-              setHomeworkList(hwRes.data);
-            }
-          } catch (_) {}
-          setLoadingHomework(false);
-        }
-
-        if (activeTab === 'notices') {
-          setLoadingNotices(true);
-          try {
-            const notRes = await getMyNotices();
-            if (notRes?.status && Array.isArray(notRes.data)) {
-              setNoticesList(notRes.data);
-            }
-          } catch (_) {}
-          setLoadingNotices(false);
-        }
       }
       setLoading(false);
     } catch (err) {
@@ -300,7 +261,7 @@ const TeacherSectionPage = () => {
       toast.error('Failed to load profile details.');
       setLoading(false);
     }
-  }, [activeTab, reportMonth, reportYear, selectedExamId]);
+  }, []);
 
   const fetchDetails = useCallback(async (empId) => {
     if (!empId) return;
@@ -331,9 +292,44 @@ const TeacherSectionPage = () => {
     }
   };
 
+  const baseLoadedRef = useRef(false);
   useEffect(() => {
-    fetchData();
-  }, [fetchData, activeTab]);
+    if (!baseLoadedRef.current) {
+      baseLoadedRef.current = true;
+      fetchData();
+    }
+  }, [fetchData]);
+
+  // Lazy load secondary tab data only when the user opens that specific tab
+  useEffect(() => {
+    if (activeTab === 'feedback') {
+      setLoadingFeedback(true);
+      getTeacherFeedbackAnalytics()
+        .then(feedRes => {
+          if (feedRes?.status) setFeedbackAnalytics(feedRes.data);
+        })
+        .catch(feedErr => {
+          console.error('Failed to load teacher feedback analytics:', feedErr);
+        })
+        .finally(() => setLoadingFeedback(false));
+    } else if (activeTab === 'homework') {
+      setLoadingHomework(true);
+      getHomeworkList()
+        .then(hwRes => {
+          if (hwRes?.status && Array.isArray(hwRes.data)) setHomeworkList(hwRes.data);
+        })
+        .catch(() => {})
+        .finally(() => setLoadingHomework(false));
+    } else if (activeTab === 'notices') {
+      setLoadingNotices(true);
+      getMyNotices()
+        .then(notRes => {
+          if (notRes?.status && Array.isArray(notRes.data)) setNoticesList(notRes.data);
+        })
+        .catch(() => {})
+        .finally(() => setLoadingNotices(false));
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (activeTab === 'attendance' && profileData?.employeeId) {

@@ -252,11 +252,13 @@ class FeesStore {
   }
 
   save() {
-    try {
-      fs.writeFileSync(DATA_FILE, JSON.stringify(this.data, null, 2), 'utf-8');
-    } catch (err) {
-      console.error('Failed to write feesData.json:', err);
-    }
+    if (this._saveTimer) clearTimeout(this._saveTimer);
+    this._saveTimer = setTimeout(() => {
+      const serialized = JSON.stringify(this.data, null, 2);
+      fs.promises.writeFile(DATA_FILE, serialized, 'utf-8').catch(err => {
+        console.error('Failed to write feesData.json:', err);
+      });
+    }, 50);
   }
 
   // Reconcile and synchronize fee structure items with active fee heads master

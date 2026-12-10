@@ -3,17 +3,17 @@ import { getCompanySettings } from './services/authService';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 
 // ─── Eagerly loaded (tiny, needed on first paint) ──────────────
 import LoginPage from './pages/LoginPage';
 import ProfileSelectionPage from './pages/ProfileSelectionPage';
-import GlobalAiAssistant from './components/ai/GlobalAiAssistant';
+const GlobalAiAssistant = lazy(() => import('./components/ai/GlobalAiAssistant')); const AuthenticatedAiAssistant = () => { const { isAuthenticated } = useAuth(); if (!isAuthenticated) return null; return (<Suspense fallback={null}><GlobalAiAssistant /></Suspense>); };
 import ErrorBoundary from './components/ui/ErrorBoundary';
 import { ModalProvider } from './context/ModalContext';
 
 // ─── Route-based lazy loading (loaded only when the route is visited) ──
-const HomePage             = lazy(() => import('./pages/HomePage'));
+// Unused HomePage lazy import removed
 const RegisterPage         = lazy(() => import('./pages/RegisterPage'));
 const DashboardPage        = lazy(() => import('./pages/DashboardPage'));
 const AiAssistPage         = lazy(() => import('./pages/AiAssistPage'));
@@ -154,7 +154,7 @@ function App() {
       <ModalProvider>
         <Router>
         <Toaster position="top-right" />
-        <GlobalAiAssistant />
+        <AuthenticatedAiAssistant />
         <ErrorBoundary>
           <Suspense fallback={<PageLoader />}>
           <Routes>

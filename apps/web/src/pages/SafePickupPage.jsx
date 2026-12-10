@@ -57,6 +57,23 @@ import {
   TrendingUp
 } from 'lucide-react';
 
+const QrCountdownBadge = React.memo(() => {
+  const [secondsLeft, setSecondsLeft] = useState(899);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 899));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const m = Math.floor(secondsLeft / 60);
+  const s = secondsLeft % 60;
+  return (
+    <span className="font-mono font-extrabold text-sm text-emerald-400">
+      {`${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`}
+    </span>
+  );
+});
+
 const SafePickupPage = () => {
   const { user } = useAuth();
   const location = useLocation();
@@ -537,20 +554,7 @@ const SafePickupPage = () => {
     qrCode: 'SP-QR-2026-987654'
   });
 
-  // Dynamic QR Countdown Timer (15 Mins)
-  const [qrSecondsLeft, setQrSecondsLeft] = useState(899);
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setQrSecondsLeft((prev) => (prev > 0 ? prev - 1 : 899));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const formatTimer = (seconds) => {
-    const m = Math.floor(seconds / 60);
-    const s = seconds % 60;
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  };
+  // Dynamic QR Countdown handled locally inside QrCountdownBadge to avoid full-page 1s re-renders
 
   // Authorized Contacts State
   const [contacts, setContacts] = useState([
@@ -1206,9 +1210,7 @@ A mobile/web app connecting Parents, Authorized Third Parties, and School Staff 
                         <Clock className="w-4 h-4 text-blue-400" />
                         QR Expiration Timer:
                       </span>
-                      <span className="font-mono font-extrabold text-sm text-emerald-400">
-                        {formatTimer(qrSecondsLeft)}
-                      </span>
+                      <QrCountdownBadge />
                     </div>
 
                     <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 text-left text-xs space-y-1.5">

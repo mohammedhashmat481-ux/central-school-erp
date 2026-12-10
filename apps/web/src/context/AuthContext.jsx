@@ -2,7 +2,7 @@
  * Authentication context providing user state across the application.
  */
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
-import { getProfile, healthCheck, logoutUser } from '../services/authService';
+import { getProfile, logoutUser } from '../services/authService';
 
 const AuthContext = createContext(null);
 
@@ -69,7 +69,6 @@ export const AuthProvider = ({ children }) => {
           localStorage.removeItem('user_id');
           localStorage.removeItem('face_verified');
           localStorage.removeItem('no_camera_login');
-          healthCheck().catch(() => {});
           setLoading(false);
         } else {
           try {
@@ -109,8 +108,7 @@ export const AuthProvider = ({ children }) => {
           }
         }
       } else {
-        // No token (new user / not logged in) — Ping backend to wake up the free Render instance (cold start mitigation)
-        healthCheck().catch(() => {});
+        // No token (new user / not logged in)
         setLoading(false);
       }
     };

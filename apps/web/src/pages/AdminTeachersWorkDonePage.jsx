@@ -82,6 +82,12 @@ export default function AdminTeachersWorkDonePage() {
     }
   }, []);
 
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearchQuery(searchQuery), 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
   // Fetch Reports Table
   const fetchReports = useCallback(async () => {
     setReportsLoading(true);
@@ -93,7 +99,7 @@ export default function AdminTeachersWorkDonePage() {
         standard: filterClass !== 'All' ? filterClass : undefined,
         section: filterSection !== 'All' ? filterSection : undefined,
         subject: filterSubject !== 'All' ? filterSubject : undefined,
-        search: searchQuery.trim() || undefined
+        search: debouncedSearchQuery.trim() || undefined
       };
 
       if (dateMode === 'single') {
@@ -115,7 +121,7 @@ export default function AdminTeachersWorkDonePage() {
     } finally {
       setReportsLoading(false);
     }
-  }, [reportsPage, reportsLimit, selectedDate, dateMode, startDate, endDate, filterTeacher, filterClass, filterSection, filterSubject, searchQuery]);
+  }, [reportsPage, reportsLimit, selectedDate, dateMode, startDate, endDate, filterTeacher, filterClass, filterSection, filterSubject, debouncedSearchQuery]);
 
   // Initial load and on date change
   useEffect(() => {

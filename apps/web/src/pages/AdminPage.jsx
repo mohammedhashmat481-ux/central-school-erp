@@ -77,7 +77,7 @@ const AdminPage = () => {
       toast.error('Failed to log out');
     }
   };
-  const { position: geoPosition, error: geoError, permissionDenied: geoDenied, refresh: geoRefresh } = useGeolocation({ watch: true });
+  const { position: geoPosition, error: geoError, permissionDenied: geoDenied, refresh: geoRefresh } = useGeolocation({ watch: false });
 
   const [settings, setSettings] = useState({ 
     hours_per_day: 8.0, 
@@ -2018,9 +2018,10 @@ const AdminPage = () => {
     }
   }, [activeTab, reportMonth, reportYear, deptFilter, dailyStatusDate, fetchDailyStatus, fetchRoles, fetchEmployees, fetchClasses, fetchSubjects, fetchMappings, fetchTimetable]);
 
-  // Real-time polling every 15 seconds
+  // Real-time polling reduced to 60s and paused when browser tab is hidden
   useEffect(() => {
     const pollInterval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       if (activeTab === 'consolidated') fetchConsolidatedSilent();
       else if (activeTab === 'details' || activeTab === 'individual_details') fetchDetailsSilent();
       else if (activeTab === 'employees') {
@@ -2028,7 +2029,7 @@ const AdminPage = () => {
       } else if (activeTab === 'daily_status') {
         getDailyStatus(dailyStatusDate).then(res => { if (res?.status && Array.isArray(res.data)) setDailyStatusData(res.data); }).catch(() => {});
       }
-    }, 15000);
+    }, 60000);
     return () => clearInterval(pollInterval);
   }, [activeTab, reportMonth, reportYear, deptFilter, dailyStatusDate, processEmployeeData]);
 
@@ -2301,7 +2302,8 @@ Office of the Principal / Academic Administration`
       if (!subjects || subjects.length === 0) fetchSubjects();
       if (!employees || employees.length === 0) fetchEmployees();
     }
-  }, [activeTab, fetchClassSessionsList, fetchClasses, fetchSubjects, fetchEmployees, classes, subjects, employees]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, fetchClassSessionsList, fetchClasses, fetchSubjects, fetchEmployees]);
 
   useEffect(() => {
     if (activeTab === 'recordings' || activeTab === 'feedbacks' || activeTab === 'feedback') {
@@ -2311,7 +2313,8 @@ Office of the Principal / Academic Administration`
       if (!subjects || subjects.length === 0) fetchSubjects();
       if (!employees || employees.length === 0) fetchEmployees();
     }
-  }, [activeTab, feedbackSearch, fetchAdminVideos, fetchAdminFeedbackList, fetchClasses, fetchSubjects, fetchEmployees, classes, subjects, employees]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, feedbackSearch, fetchAdminVideos, fetchAdminFeedbackList, fetchClasses, fetchSubjects, fetchEmployees]);
 
   const handleVideoUploadSubmit = async (e) => {
     e.preventDefault();

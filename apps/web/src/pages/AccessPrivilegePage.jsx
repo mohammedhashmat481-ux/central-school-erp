@@ -590,9 +590,9 @@ export default function AccessPrivilegePage() {
   }, [activeCategory, searchQuery]);
 
   return (
-    <div className="min-h-screen lg:h-screen flex flex-col lg:flex-row bg-[var(--bg)] text-[#1F2937] font-sans lg:overflow-hidden">
+    <div className="min-h-screen lg:h-screen w-full max-w-full overflow-x-hidden flex flex-col lg:flex-row bg-[var(--bg)] text-[#1F2937] font-sans lg:overflow-hidden">
       <Sidebar />
-      <div className="flex-1 min-w-0 min-h-0 lg:h-screen lg:overflow-y-auto overflow-x-hidden bg-[var(--bg)] p-3 sm:p-5 lg:p-6 pb-28 lg:pb-12">
+      <div className="flex-1 w-full max-w-full min-w-0 min-h-0 lg:h-screen lg:overflow-y-auto overflow-x-hidden bg-[var(--bg)] p-3 sm:p-5 lg:p-6 pb-28 lg:pb-12">
         
         {/* Unified Executive Header */}
         <div className="mb-4 bg-white border border-[#E4E2DA] rounded-xl p-3.5 sm:p-4 shadow-2xs flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
@@ -717,10 +717,10 @@ export default function AccessPrivilegePage() {
         </div>
 
         {/* Category Tabs & Search Bar */}
-        <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-2.5 mb-3">
+        <div className="w-full max-w-full flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-2.5 mb-3">
           
           {/* Category Tabs */}
-          <div className="flex items-center gap-1 overflow-x-auto py-0.5 no-scrollbar">
+          <div className="w-full min-w-0 flex-1 flex items-center gap-1 overflow-x-auto py-0.5 no-scrollbar">
             {categoriesList.map(cat => (
               <button
                 key={cat}
@@ -749,8 +749,91 @@ export default function AccessPrivilegePage() {
           </div>
         </div>
 
-        {/* Refined Granular Permissions Table */}
-        <div className="bg-white border border-[#E4E2DA] rounded-xl shadow-2xs overflow-hidden">
+        {/* Mobile Card View (< md) */}
+        <div className="md:hidden space-y-2.5">
+          {filteredModules.map(mod => {
+            const perm = currentPermsMap[mod.id] || { allowed: true, read: 'all', create: true, update: 'all' };
+            const Icon = mod.icon;
+            return (
+              <div key={mod.id} className="bg-white border border-[#E4E2DA] rounded-xl p-3.5 shadow-2xs space-y-3">
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className={`w-8 h-8 rounded-lg ${mod.iconBg} flex items-center justify-center shrink-0 border border-slate-200/50`}>
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 text-xs truncate">{mod.name}</div>
+                      <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200/70">
+                        {mod.category}
+                      </span>
+                    </div>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 shrink-0 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={perm.allowed}
+                      onChange={() => handleToggleMenuAccess(mod.id)}
+                      className="sr-only peer"
+                    />
+                    <div className="w-8 h-4.5 bg-slate-200 rounded-full peer peer-checked:after:translate-x-3.5 peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all peer-checked:bg-emerald-600 relative"></div>
+                    <span className={`text-[11px] font-medium ${perm.allowed ? 'text-emerald-700' : 'text-slate-400'}`}>
+                      {perm.allowed ? 'On' : 'Off'}
+                    </span>
+                  </label>
+                </div>
+                <p className="text-[11px] text-slate-500 leading-snug">{mod.description}</p>
+                {mod.isPageLevel ? (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-medium">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>{mod.pageLevelLabel || 'Full Page Access'}</span>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100">
+                    <div>
+                      <span className="block text-[10px] text-slate-400 mb-1">Read</span>
+                      <select
+                        disabled={!perm.allowed}
+                        value={perm.read || 'all'}
+                        onChange={(e) => handleUpdateRead(mod.id, e.target.value)}
+                        className="w-full px-2 py-1.5 bg-white border border-[#E4E2DA] rounded-lg text-xs text-slate-700 outline-none disabled:opacity-40"
+                      >
+                        <option value="all">All Records</option>
+                        <option value="own">Own Only</option>
+                        <option value="none">Restricted</option>
+                      </select>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-slate-400 mb-1">Update</span>
+                      <select
+                        disabled={!perm.allowed}
+                        value={perm.update || 'all'}
+                        onChange={(e) => handleUpdateUpdatePerm(mod.id, e.target.value)}
+                        className="w-full px-2 py-1.5 bg-white border border-[#E4E2DA] rounded-lg text-xs text-slate-700 outline-none disabled:opacity-40"
+                      >
+                        <option value="all">All Records</option>
+                        <option value="own">Own Only</option>
+                        <option value="none">Restricted</option>
+                      </select>
+                    </div>
+                    <label className={`col-span-2 inline-flex items-center gap-1.5 pt-1 ${perm.allowed ? 'cursor-pointer' : 'opacity-40'}`}>
+                      <input
+                        type="checkbox"
+                        disabled={!perm.allowed}
+                        checked={Boolean(perm.create)}
+                        onChange={() => handleToggleCreate(mod.id)}
+                        className="w-3.5 h-3.5 text-[#172B4D] rounded border-slate-300"
+                      />
+                      <span className="text-[11px] text-slate-600 font-medium">Allow Create New Records</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Refined Granular Permissions Table (Desktop >= md) */}
+        <div className="hidden md:block bg-white border border-[#E4E2DA] rounded-xl shadow-2xs overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>

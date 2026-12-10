@@ -809,50 +809,57 @@ router.post('/marks/bulk', protect, async (req, res) => {
     const savedRecords = [];
     const errors = [];
 
+    // Pre-fetch missing student metadata in ONE batched query instead of N+1 findUnique inside loop
+    const missingStudentIds = [...new Set(
+      marksList
+        .filter(item => item.studentId && (!item.studentName || !(standard || item.standard) || !(section || item.section) || !item.rollNumber))
+        .map(item => item.studentId)
+    )];
+    const studentMap = new Map();
+    if (missingStudentIds.length > 0) {
+      const studentRecs = await prisma.student.findMany({
+        where: { id: { in: missingStudentIds } },
+        select: { id: true, name: true, standard: true, section: true, rollNumber: true }
+      });
+      studentRecs.forEach(s => studentMap.set(s.id, s));
+    }
+
+    // Warm grade scale cache once before the loop
+    await getGradeScales();
+
+    const validUpserts = [];
+    const actorStr = `${req.user?.name || 'Faculty'} (${req.user?.role || 'teacher'})`;
+
     for (const item of marksList) {
-      try {
-        const isAbsent = Boolean(item.isAbsent);
-        const marksObtained = isAbsent ? 0 : Number(item.marksObtained);
-        const maxMarks = Number(item.maxMarks) || exam.examType?.fullMarks || 100;
-        const minMarks = Number(item.minMarks) || exam.examType?.minPassMarks || 35;
+      const isAbsent = Boolean(item.isAbsent);
+      const marksObtained = isAbsent ? 0 : Number(item.marksObtained);
+      const maxMarks = Number(item.maxMarks) || exam.examType?.fullMarks || 100;
+      const minMarks = Number(item.minMarks) || exam.examType?.minPassMarks || 35;
 
-        if (!isAbsent && (marksObtained < 0 || marksObtained > maxMarks)) {
-          errors.push({ studentId: item.studentId, error: `Marks must be between 0 and ${maxMarks}` });
-          continue;
-        }
+      if (!isAbsent && (marksObtained < 0 || marksObtained > maxMarks)) {
+        errors.push({ studentId: item.studentId, error: `Marks must be between 0 and ${maxMarks}` });
+        continue;
+      }
 
-        let studentName = item.studentName;
-        let studentStd = standard || item.standard;
-        let studentSec = section || item.section;
-        let rollNumber = item.rollNumber;
+      const studentRec = studentMap.get(item.studentId);
+      const studentName = item.studentName || studentRec?.name || 'Student';
+      const studentStd = standard || item.standard || studentRec?.standard || '10th';
+      const studentSec = section || item.section || studentRec?.section || 'A';
+      const rollNumber = item.rollNumber || studentRec?.rollNumber || '01';
 
-        if (!studentName || !studentStd || !studentSec || !rollNumber) {
-          const studentRec = await prisma.student.findUnique({
-            where: { id: item.studentId }
-          });
-          if (studentRec) {
-            studentName = studentName || studentRec.name;
-            studentStd = studentStd || studentRec.standard;
-            studentSec = studentSec || studentRec.section;
-            rollNumber = rollNumber || studentRec.rollNumber || '01';
-          }
-        }
+      const pct = maxMarks > 0 ? (marksObtained / maxMarks) * 100 : 0;
+      const gradeInfo = await calculateGrade(pct);
+      const isPassed = !isAbsent && marksObtained >= minMarks;
+      const subj = subjectName || item.subjectName || 'General';
 
-        studentName = studentName || 'Student';
-        studentStd = studentStd || '10th';
-        studentSec = studentSec || 'A';
-        rollNumber = rollNumber || '01';
-
-        const pct = maxMarks > 0 ? (marksObtained / maxMarks) * 100 : 0;
-        const gradeInfo = await calculateGrade(pct);
-        const isPassed = !isAbsent && marksObtained >= minMarks;
-
-        const record = await prisma.examMarks.upsert({
+      validUpserts.push({
+        studentId: item.studentId,
+        args: {
           where: {
             studentId_examNameId_subjectName: {
               studentId: item.studentId,
               examNameId,
-              subjectName: subjectName || item.subjectName || 'General',
+              subjectName: subj,
             }
           },
           update: {
@@ -862,7 +869,7 @@ router.post('/marks/bulk', protect, async (req, res) => {
             grade: gradeInfo.grade,
             gradePoint: gradeInfo.gradePoint,
             remarks: item.remarks || '',
-            modifiedBy: `${req.user?.name || 'Faculty'} (${req.user?.role || 'teacher'})`,
+            modifiedBy: actorStr,
             modifiedOn: new Date(),
           },
           create: {
@@ -873,7 +880,7 @@ router.post('/marks/bulk', protect, async (req, res) => {
             studentName,
             standard: studentStd,
             section: studentSec,
-            subjectName: subjectName || item.subjectName || 'General',
+            subjectName: subj,
             maxMarks,
             minMarks,
             marksObtained,
@@ -882,13 +889,26 @@ router.post('/marks/bulk', protect, async (req, res) => {
             grade: gradeInfo.grade,
             gradePoint: gradeInfo.gradePoint,
             remarks: item.remarks || '',
-            enteredBy: `${req.user?.name || 'Faculty'} (${req.user?.role || 'teacher'})`,
+            enteredBy: actorStr,
           }
-        });
-        savedRecords.push(record);
-      } catch (rowErr) {
-        errors.push({ studentId: item.studentId, error: rowErr.message });
-      }
+        }
+      });
+    }
+
+    // Execute upserts in concurrent batches of 25
+    const BATCH_SIZE = 25;
+    for (let i = 0; i < validUpserts.length; i += BATCH_SIZE) {
+      const batch = validUpserts.slice(i, i + BATCH_SIZE);
+      const results = await Promise.allSettled(
+        batch.map(entry => prisma.examMarks.upsert(entry.args))
+      );
+      results.forEach((resItem, idx) => {
+        if (resItem.status === 'fulfilled') {
+          savedRecords.push(resItem.value);
+        } else {
+          errors.push({ studentId: batch[idx].studentId, error: resItem.reason?.message || 'Upsert failed' });
+        }
+      });
     }
 
     res.json({

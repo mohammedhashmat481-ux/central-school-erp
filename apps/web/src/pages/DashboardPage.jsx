@@ -493,7 +493,6 @@ const DashboardPage = () => {
               try {
                 localStorage.setItem('qelvora_dash_settings', JSON.stringify(res.data));
               } catch (_) {}
-              setSchoolSettings(res.data);
               const slots = calculateTimeSlots(res.data);
               setCalculatedPeriods(slots);
               if (res.data.board) {
@@ -564,8 +563,12 @@ const DashboardPage = () => {
 
   useEffect(() => {
     refreshDashboard(true);
-    // Background polling interval optimized to 90s (Socket.IO handles real-time events)
-    const timer = setInterval(() => refreshDashboard(false), 90000);
+    // Background polling interval optimized to 90s (skips when tab is hidden)
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        refreshDashboard(false);
+      }
+    }, 90000);
     const handleSettingsUpdate = () => {
       getCompanySettings().then(res => {
         if (res?.data) {

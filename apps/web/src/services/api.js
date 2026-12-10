@@ -37,7 +37,7 @@ const memoryCache = new Map();
 // ── In-Flight Request Deduplication Registry ─────────────────────────────────
 const inflightRequests = new Map();
 
-// URL patterns that are safe and beneficial to cache across pages
+// URL patterns that are safe and beneficial to cache across pages (scoped by user token)
 const CACHEABLE_PATTERNS = [
   /^\/auth\/settings/,
   /^\/settings\/company/,
@@ -46,15 +46,25 @@ const CACHEABLE_PATTERNS = [
   /^\/classes/,
   /^\/subjects/,
   /^\/mappings/,
+  /^\/timetables/,
   /^\/roles/,
   /^\/options/,
   /^\/auth\/profile/,
+  /^\/auth\/admin\/employees/,
   /^\/examination\/types/,
   /^\/examination\/names/,
+  /^\/examination\/grades/,
+  /^\/examination\/cce-/,
   /^\/examination\/schedules/,
+  /^\/fees\/settings/,
   /^\/fees\/heads/,
   /^\/fees\/quotas/,
-  /^\/fees\/structures/
+  /^\/fees\/structures/,
+  /^\/expenses\/categories/,
+  /^\/student-attendance\/settings/,
+  /^\/online-exam\/questions\/metadata/,
+  /^\/teacher-work\/meta/,
+  /^\/students\/next-admission/
 ];
 
 /**
@@ -101,18 +111,27 @@ api.defaults.adapter = async (config) => {
       if (url.includes('class') && key.includes('class')) memoryCache.delete(key);
       else if (url.includes('subject') && key.includes('subject')) memoryCache.delete(key);
       else if (url.includes('mapping') && key.includes('mapping')) memoryCache.delete(key);
+      else if (url.includes('timetable') && (key.includes('timetable') || key.includes('teacher-work/meta') || key.includes('dashboard'))) memoryCache.delete(key);
       else if (url.includes('setting') && key.includes('setting')) memoryCache.delete(key);
       else if (url.includes('role') && key.includes('role')) memoryCache.delete(key);
-      else if (url.includes('profile') && key.includes('profile')) memoryCache.delete(key);
+      else if ((url.includes('profile') || url.includes('employee') || url.includes('teacher')) && (key.includes('profile') || key.includes('employee') || key.includes('teacher') || key.includes('dashboard'))) memoryCache.delete(key);
       else if (url.includes('exam') && key.includes('exam')) memoryCache.delete(key);
       else if (url.includes('fee') && key.includes('fee')) memoryCache.delete(key);
+      else if (url.includes('expense') && key.includes('expense')) memoryCache.delete(key);
+      else if (url.includes('student') && (key.includes('student') || key.includes('dashboard') || key.includes('class'))) memoryCache.delete(key);
+      else if (url.includes('/auth/login') || url.includes('/auth/logout')) {
+        memoryCache.clear();
+        break;
+      }
     }
     return defaultAdapter(config);
   }
 
-  // 2. In-flight request deduplication for concurrent GET requests
-  const flightKey = `${url}:${JSON.stringify(config.params || {})}`;
-  if (method === 'get' && inflightRequests.has(flightKey)) {
+  // 2. In-flight request deduplication for concurrent GET requests (scoped by auth token)
+  const authHeader = config.headers?.Authorization || '';
+  const authScope = authHeader ? authHeader.slice(-16) : 'anon';
+  const flightKey = `${authScope}|${url}:${JSON.stringify(config.params || {})}`;
+  if (method === 'get' && !config.signal && inflightRequests.has(flightKey)) {
     return inflightRequests.get(flightKey);
   }
 

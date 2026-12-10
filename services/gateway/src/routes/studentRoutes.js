@@ -826,13 +826,17 @@ router.get('/', protect, async (req, res) => {
     let students = [];
 
     try {
-      total = await prisma.student.count({ where });
-      students = await prisma.student.findMany({
-        where,
-        orderBy: [{ standard: 'asc' }, { section: 'asc' }, { rollNumber: 'asc' }, { name: 'asc' }],
-        skip,
-        take: limitNum
-      });
+      const [countRes, rowsRes] = await Promise.all([
+        prisma.student.count({ where }),
+        prisma.student.findMany({
+          where,
+          orderBy: [{ standard: 'asc' }, { section: 'asc' }, { rollNumber: 'asc' }, { name: 'asc' }],
+          skip,
+          take: limitNum
+        })
+      ]);
+      total = countRes;
+      students = rowsRes;
     } catch (dbErr) {
       console.warn('Prisma student query warning, using fallback list:', dbErr.message);
     }

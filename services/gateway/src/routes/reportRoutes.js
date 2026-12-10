@@ -180,39 +180,52 @@ function getSimulatedDailyReport(selectedDate) {
 async function getAggregatedReportData(selectedDate, targetStandard, targetSection) {
   const dateObj = new Date(selectedDate);
   const weekday = isNaN(dateObj.getTime()) ? 'Wednesday' : WEEKDAYS[dateObj.getDay()];
+  const dateStr = String(selectedDate);
 
-  let classes = await prisma.class.findMany({
-    orderBy: [{ standard: 'asc' }, { section: 'asc' }]
-  }).catch(() => []);
-
-  let students = await prisma.student.findMany({
-    where: { leftSchoolStatus: false },
-    orderBy: [{ standard: 'asc' }, { section: 'asc' }, { rollNumber: 'asc' }]
-  }).catch(() => []);
-
-  let studentAttRecords = await prisma.studentAttendance.findMany({
-    where: { date: String(selectedDate) }
-  }).catch(() => []);
-
-  let teachers = await prisma.teacher.findMany({
-    orderBy: { name: 'asc' }
-  }).catch(() => []);
-
-  let teacherAttRecords = await prisma.teacherAttendance.findMany({
-    where: { date: String(selectedDate) }
-  }).catch(() => []);
-
-  let leaveRequests = await prisma.leaveRequest.findMany({
-    where: {
-      status: 'Approved',
-      startDate: { lte: String(selectedDate) },
-      endDate: { gte: String(selectedDate) }
-    }
-  }).catch(() => []);
-
-  let substitutes = await prisma.substituteAssignment.findMany({
-    where: { date: String(selectedDate) }
-  }).catch(() => []);
+  const [
+    classes,
+    students,
+    studentAttRecords,
+    teachers,
+    teacherAttRecords,
+    leaveRequests,
+    substitutes
+  ] = await Promise.all([
+    prisma.class.findMany({
+      orderBy: [{ standard: 'asc' }, { section: 'asc' }]
+    }).catch(() => []),
+    prisma.student.findMany({
+      where: { leftSchoolStatus: false },
+      select: {
+        id: true, studentId: true, name: true, rollNumber: true,
+        standard: true, section: true, parentName: true, parentPhone: true
+      },
+      orderBy: [{ standard: 'asc' }, { section: 'asc' }, { rollNumber: 'asc' }]
+    }).catch(() => []),
+    prisma.studentAttendance.findMany({
+      where: { date: dateStr }
+    }).catch(() => []),
+    prisma.teacher.findMany({
+      select: {
+        id: true, employeeId: true, name: true, email: true,
+        department: true, assignedClass: true, assignedSection: true
+      },
+      orderBy: { name: 'asc' }
+    }).catch(() => []),
+    prisma.teacherAttendance.findMany({
+      where: { date: dateStr }
+    }).catch(() => []),
+    prisma.leaveRequest.findMany({
+      where: {
+        status: 'Approved',
+        startDate: { lte: dateStr },
+        endDate: { gte: dateStr }
+      }
+    }).catch(() => []),
+    prisma.substituteAssignment.findMany({
+      where: { date: dateStr }
+    }).catch(() => [])
+  ]);
 
   if (classes.length === 0 && students.length === 0) {
     return getSimulatedDailyReport(selectedDate);

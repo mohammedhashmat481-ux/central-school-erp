@@ -463,17 +463,17 @@ const StudentExamScreen = () => {
   };
 
   // ─── 7. Authoritative Countdown Clock ───────────────────────────────────
+  const timerActive = remainingSeconds !== null && remainingSeconds > 0;
   useEffect(() => {
-    if (remainingSeconds === null) return;
-
-    if (remainingSeconds <= 0) {
+    if (remainingSeconds === 0) {
       handleFinalSubmit(true);
       return;
     }
+    if (!timerActive) return;
 
     timerRef.current = setInterval(() => {
       setRemainingSeconds(prev => {
-        if (prev <= 1) {
+        if (prev === null || prev <= 1) {
           clearInterval(timerRef.current);
           handleFinalSubmit(true);
           return 0;
@@ -483,7 +483,8 @@ const StudentExamScreen = () => {
     }, 1000);
 
     return () => clearInterval(timerRef.current);
-  }, [remainingSeconds]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timerActive, remainingSeconds === 0]);
 
   // ─── 8. Answer Selection & Autosave Queue ───────────────────────────────
   const currentQ = questions[currentIdx] || null;

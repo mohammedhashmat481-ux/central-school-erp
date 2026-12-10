@@ -269,12 +269,27 @@ router.delete('/roles/:id', async (req, res) => {
 // GET /api/auth/admin/employees
 router.get('/auth/admin/employees', async (req, res) => {
   try {
-    const teachers = await prisma.teacher.findMany({ include: { user: true } });
-    const nonTeaching = await prisma.nonTeachingStaff.findMany().catch(() => []);
-    const staffUsers = await prisma.user.findMany({
-      where: { role: { notIn: ['student', 'parent'] } }
-    }).catch(() => []);
-    const allClasses = await prisma.class.findMany().catch(() => []);
+    const [teachers, nonTeaching, staffUsers, allClasses] = await Promise.all([
+      prisma.teacher.findMany({
+        include: {
+          user: {
+            select: {
+              id: true, name: true, email: true, phone: true, role: true,
+              skip_face: true, skip_location: true, isActive: true
+            }
+          }
+        }
+      }),
+      prisma.nonTeachingStaff.findMany().catch(() => []),
+      prisma.user.findMany({
+        where: { role: { notIn: ['student', 'parent'] } },
+        select: {
+          id: true, name: true, email: true, phone: true, role: true,
+          skip_face: true, skip_location: true, isActive: true
+        }
+      }).catch(() => []),
+      prisma.class.findMany().catch(() => [])
+    ]);
 
     const result = [];
 
@@ -790,16 +805,24 @@ router.get(['/classes', '/admin/classes'], async (req, res) => {
       });
     }
 
-    // Format classes with classTeacher object, default board, enrolled student counts, and subjectTeachers
-    const allMappings = await prisma.teacherClassSubjectMapping.findMany().catch(() => []);
+    // Format classes with classTeacher object, default board, enrolled student counts (single groupBy), and subjectTeachers
+    const [allMappings, studentCounts] = await Promise.all([
+      prisma.teacherClassSubjectMapping.findMany().catch(() => []),
+      prisma.student.groupBy({
+        by: ['standard', 'section'],
+        _count: { id: true }
+      }).catch(() => [])
+    ]);
 
-    const formatted = await Promise.all(dbClasses.map(async (c) => {
-      let enrolled = 0;
-      try {
-        enrolled = await prisma.student.count({
-          where: { standard: c.standard, section: c.section }
-        });
-      } catch (_) {}
+    const enrolledCountMap = new Map();
+    studentCounts.forEach(sc => {
+      const key = `${(sc.standard || '').toLowerCase().trim()}__${(sc.section || '').toLowerCase().trim()}`;
+      enrolledCountMap.set(key, (enrolledCountMap.get(key) || 0) + (sc._count?.id || 0));
+    });
+
+    const formatted = dbClasses.map((c) => {
+      const key = `${(c.standard || '').toLowerCase().trim()}__${(c.section || '').toLowerCase().trim()}`;
+      const enrolled = enrolledCountMap.get(key) || 0;
 
       // Collect subject teachers mapped for this class
       const cMappings = allMappings.filter(m =>
@@ -841,7 +864,7 @@ router.get(['/classes', '/admin/classes'], async (req, res) => {
         } : null,
         subjectTeachers: subjectTeachers
       };
-    }));
+    });
 
     return res.json({ status: true, data: formatted });
   } catch (err) {

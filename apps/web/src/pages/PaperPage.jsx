@@ -1938,7 +1938,7 @@ export default function PaperPage() {
                   <Layers className="w-4 h-4 text-[#172B4D]" />
                   <span>Proposed Sections & Question Breakdown</span>
                 </h4>
-                <div className="border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
+                <div className="border border-slate-200 rounded-xl overflow-x-auto shadow-2xs">
                   <table className="w-full text-left border-collapse">
                     <thead className="bg-slate-100 text-[11px] font-bold text-slate-700 border-b border-slate-200">
                       <tr>

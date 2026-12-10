@@ -91,6 +91,7 @@ model Student {
   @@index([studentStatus])
   @@index([academicYear])
   @@index([standard, section, rollNumber])
+  @@index([leftSchoolStatus, standard, section, rollNumber])
 }
 
 model Teacher {
@@ -116,6 +117,7 @@ model Teacher {
 
   @@index([name])
   @@index([department])
+  @@index([userId])
 }
 
 model NonTeachingStaff {
@@ -262,6 +264,7 @@ model Timetable {
 
   @@index([teacherId, day])
   @@index([standard, section, day])
+  @@index([classId, day])
   @@index([day])
 }
 
@@ -303,6 +306,7 @@ model LeaveRequest {
 
   @@index([applicantRole, status])
   @@index([status])
+  @@index([status, startDate, endDate])
 }
 
 model Notification {
@@ -876,6 +880,7 @@ model OnlineExamAttempt {
   integrityLogs           OnlineExamIntegrityLog[]
 
   @@index([examId, studentId])
+  @@index([examId, status, scoreObtained])
   @@index([studentId, status])
   @@index([status])
 }

@@ -25,6 +25,7 @@ import {
   ChevronDown
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import Sidebar from '../components/ui/Sidebar';
 import {
   getPreviousBalances,
   getPreviousBalanceSummary,
@@ -101,8 +102,15 @@ export default function PreviousYearBalancePage() {
   });
 
   useEffect(() => {
-    loadData();
     loadSummary();
+  }, [academicYear]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadData();
+    }, searchQuery ? 250 : 0);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedClass, selectedSection, selectedStatus, searchQuery, academicYear]);
 
   const loadData = async () => {
@@ -309,7 +317,9 @@ export default function PreviousYearBalancePage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50/50 p-6 space-y-6">
+    <div className="min-h-screen lg:h-screen w-full max-w-full overflow-x-hidden flex flex-col lg:flex-row bg-[var(--bg)] text-[#1F2937] font-sans lg:overflow-hidden">
+      <Sidebar />
+      <div className="flex-1 min-w-0 min-h-0 lg:h-screen lg:overflow-y-auto overflow-x-hidden bg-slate-50/50 p-3 sm:p-5 lg:p-6 pb-28 lg:pb-12 space-y-6">
       {/* Executive Header */}
       <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-blue-900 rounded-2xl p-6 text-white shadow-xl relative overflow-hidden">
         <div className="absolute right-0 top-0 w-96 h-96 bg-white/5 rounded-full blur-3xl pointer-events-none" />
@@ -1073,6 +1083,7 @@ export default function PreviousYearBalancePage() {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

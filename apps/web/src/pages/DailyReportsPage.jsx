@@ -4,7 +4,6 @@ import { useNavigate } from 'react-router-dom';
 import Sidebar from '../components/ui/Sidebar';
 import { getCompanySettings } from '../services/authService';
 import { getDailyReport } from '../services/reportService';
-import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
 import {
   FileSpreadsheet,
@@ -216,13 +215,14 @@ export default function DailyReportsPage() {
   // =========================================================================
   // OFFICIAL EXECUTIVE EXCEL EXPORT (PROPER SCHOOL REPORT FORMAT WITH AUTO-WIDTHS)
   // =========================================================================
-  const exportToExcel = () => {
+  const exportToExcel = async () => {
     if (!reportData) {
       toast.error('No report data available to export.');
       return;
     }
 
     try {
+      const XLSX = await import('xlsx');
       const wb = XLSX.utils.book_new();
       const schoolName = (schoolSettings.schoolName || 'Qelvora School CRM').toUpperCase();
       const summary = reportData.summary || {};

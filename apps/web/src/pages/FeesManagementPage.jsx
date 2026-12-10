@@ -442,10 +442,13 @@ const FeesManagementPage = () => {
   // Tab Loaders
   useEffect(() => {
     if (activeTab === 'overview') {
-      setIsLoading(true);
-      getFeesDashboard(academicYear).then(res => {
-        if (res?.data) setDashboardData(res.data);
-      }).finally(() => setIsLoading(false));
+      // Initial mount & academicYear changes already fetch KPI summary via [academicYear] effect
+      if (!dashboardData) {
+        setIsLoading(true);
+        getFeesDashboard(academicYear).then(res => {
+          if (res?.data) setDashboardData(res.data);
+        }).finally(() => setIsLoading(false));
+      }
     } else if (activeTab === 'heads') {
       setIsLoading(true);
       getFeeHeads().then(res => {
@@ -457,14 +460,14 @@ const FeesManagementPage = () => {
         if (res?.data) setQuotas(res.data);
       }).finally(() => setIsLoading(false));
     } else if (activeTab === 'structure') {
-      getFeeHeads().then(r => { if (r?.data) setHeads(r.data); }).catch(() => {});
-      loadStructure();
       if (quotas.length === 0) {
         getFeeQuotas().then(res => { if (res?.data) setQuotas(res.data); }).catch(() => {});
       }
     } else if (activeTab === 'assign-quota') {
       loadAssignStudents();
-      getFeeQuotas().then(res => { if (res?.data) setQuotas(res.data); }).catch(() => {});
+      if (quotas.length === 0) {
+        getFeeQuotas().then(res => { if (res?.data) setQuotas(res.data); }).catch(() => {});
+      }
       getQuotaAssignmentHistory().then(res => { if (res?.data) setQuotaHistory(res.data); }).catch(() => {});
     } else if (activeTab === 'adjustments') {
       fetchAdjStudents(adjClassFilter, adjSectionFilter, adjSearchQuery);
@@ -484,13 +487,16 @@ const FeesManagementPage = () => {
         getFeeQuotas().then(res => { if (res?.data) setQuotas(res.data); }).catch(() => {});
       }
     } else if (activeTab === 'settings') {
-      getFeesSettings().then(res => {
-        if (res?.data) {
-          setSettings(res.data);
-          setSettingsForm(res.data);
-        }
-      }).catch(() => {});
+      if (!settings) {
+        getFeesSettings().then(res => {
+          if (res?.data) {
+            setSettings(res.data);
+            setSettingsForm(res.data);
+          }
+        }).catch(() => {});
+      }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, academicYear]);
 
   // Load fee structure
@@ -504,7 +510,7 @@ const FeesManagementPage = () => {
         studentId: selectedStudentId !== 'all' ? selectedStudentId : '',
         quotaId: selectedQuotaId
       }),
-      getFeeHeads()
+      heads.length === 0 ? getFeeHeads() : Promise.resolve({ data: heads })
     ]).then(([structRes, headsRes]) => {
       const activeHeads = headsRes?.data || heads || [];
       if (headsRes?.data) setHeads(headsRes.data);
@@ -2757,7 +2763,7 @@ const FeesManagementPage = () => {
                     </div>
 
                     {/* Side-by-Side Fee Heads Table */}
-                    <div className="border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
+                    <div className="border border-slate-200 rounded-xl overflow-x-auto shadow-2xs">
                       <div className="bg-slate-100 px-4 py-2.5 font-bold text-xs text-slate-800 flex items-center justify-between">
                         <span>Side-by-Side Fee Structure & Adjustment Breakdown</span>
                         <span className="text-[11px] text-slate-500">Student: {selectedAdjStudent.name}</span>
@@ -3512,7 +3518,7 @@ const FeesManagementPage = () => {
                     </div>
 
                     {/* Fee Selection Table */}
-                    <div className="border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
+                    <div className="border border-slate-200 rounded-xl overflow-x-auto shadow-2xs">
                       <div className="bg-slate-100 px-4 py-2.5 font-bold text-xs text-slate-800 flex items-center justify-between">
                         <span>Select Fee Heads to Collect (No Default Selection - Accountant Can Pick Any Heads or Custom Amount)</span>
                         <span className="text-[11px] text-slate-500 font-semibold">
@@ -5463,7 +5469,8 @@ const FeesManagementPage = () => {
                     </div>
 
                     {/* Items Breakdown Table */}
-                    <table className="w-full text-left text-xs my-4 border border-slate-200">
+                    <div className="overflow-x-auto my-4">
+                    <table className="w-full text-left text-xs border border-slate-200">
                       <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px] border-b border-slate-200">
                         <tr>
                           <th className="p-2">#</th>
@@ -5499,6 +5506,7 @@ const FeesManagementPage = () => {
                         </tr>
                       </tfoot>
                     </table>
+                    </div>
 
                     {/* Amount in words & Mode details */}
                     <div className="py-2 text-xs space-y-1">

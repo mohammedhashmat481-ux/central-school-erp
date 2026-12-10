@@ -9,16 +9,17 @@
  * - One-Click Demo Role Fast-Fill (Admin, Teacher, Student, Parent)
  * - Campus GPS Proximity & Remote Access Bypass
  */
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, Suspense, lazy } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { loginWithPassword, verifyFace, faceLogin, getProfile, geocodeLocation, getCompanySettings } from '../services/authService';
 import { reverseGeocodeClient } from '../utils/geocodeClient';
-import FaceVerification from '../components/face/FaceVerification';
 import Spinner from '../components/ui/Spinner';
 import useGeolocation from '../hooks/useGeolocation';
-import { Scanner } from '@yudiel/react-qr-scanner';
+
+const FaceVerification = lazy(() => import('../components/face/FaceVerification'));
+const QrScanner = lazy(() => import('@yudiel/react-qr-scanner').then(m => ({ default: m.Scanner })));
 
 const DEMO_ACCOUNTS = [
   { role: 'Admin', email: 'admin@qelvora.in', pass: 'Welcome@123', badge: 'Admin Portal' },
@@ -29,7 +30,7 @@ const DEMO_ACCOUNTS = [
 const LoginPage = () => {
   const navigate = useNavigate();
   const { loginSuccess, faceVerified } = useAuth();
-  const { position: geoPosition, loading: geoLoading, error: geoError, permissionDenied: geoDenied, refresh: geoRefresh } = useGeolocation({ watch: true });
+  const { position: geoPosition, loading: geoLoading, error: geoError, permissionDenied: geoDenied, refresh: geoRefresh } = useGeolocation({ watch: false });
 
   // Mode & step
   const [loginMode, setLoginMode] = useState('password'); // 'password' | 'face' | 'qr'
@@ -386,7 +387,7 @@ const LoginPage = () => {
       {/* Clean modern subtle ambient background */}
       <div className="absolute inset-0 bg-[radial-gradient(#e2e8f0_1px,transparent_1px)] [background-size:24px_24px] opacity-70 pointer-events-none" />
       <div className="absolute top-0 inset-x-0 h-80 bg-gradient-to-b from-blue-50/70 via-indigo-50/20 to-transparent pointer-events-none" />
-      <div className="absolute -top-32 left-1/2 -translate-x-1/2 w-[720px] h-[360px] bg-blue-100/35 rounded-full blur-3xl pointer-events-none" />
+      <div className="absolute -top-32 left-1/2 -translate-x-1/2 w-full max-w-[720px] h-[360px] bg-blue-100/35 rounded-full blur-3xl pointer-events-none" />
 
       {/* Top Brand & Status Navigation (Clean, Transparent, No Dark Header) */}
       <nav className="login-page-nav relative z-10 w-full max-w-5xl mx-auto px-6 pt-5 sm:pt-6 pb-2 flex items-center justify-between !bg-transparent !border-0 shadow-none">
@@ -744,25 +745,27 @@ const LoginPage = () => {
               {loginMode === 'qr' && (
                 <div className="space-y-3">
                   <div className="relative aspect-square w-full max-w-[260px] mx-auto rounded-2xl overflow-hidden border border-slate-200 bg-slate-900 shadow-inner">
-                    <Scanner
-                      onScan={(result) => {
-                        if (result?.length > 0) {
-                          const raw = result[0].rawValue;
-                          try {
-                            const parsed = JSON.parse(raw);
-                            setUserId(parsed.user_id || parsed.id || raw);
-                          } catch {
-                            setUserId(raw);
+                    <Suspense fallback={<div className="flex items-center justify-center h-full text-xs text-white/80">Loading camera scanner...</div>}>
+                      <QrScanner
+                        onScan={(result) => {
+                          if (result?.length > 0) {
+                            const raw = result[0].rawValue;
+                            try {
+                              const parsed = JSON.parse(raw);
+                              setUserId(parsed.user_id || parsed.id || raw);
+                            } catch {
+                              setUserId(raw);
+                            }
+                            setLoginMode('face');
+                            toast.success('ID Card detected!');
                           }
-                          setLoginMode('face');
-                          toast.success('ID Card detected!');
-                        }
-                      }}
-                      onError={(err) => console.error(err)}
-                      styles={{ container: { width: '100%', height: '100%' }, video: { objectFit: 'cover' } }}
-                      components={{ audio: false, torch: true, finder: true }}
-                      constraints={{ facingMode: facingMode }}
-                    />
+                        }}
+                        onError={(err) => console.error(err)}
+                        styles={{ container: { width: '100%', height: '100%' }, video: { objectFit: 'cover' } }}
+                        components={{ audio: false, torch: true, finder: true }}
+                        constraints={{ facingMode: facingMode }}
+                      />
+                    </Suspense>
                     <button
                       type="button"
                       onClick={() => setFacingMode(prev => prev === 'user' ? 'environment' : 'user')}
@@ -809,14 +812,16 @@ const LoginPage = () => {
           ) : (
             /* Face Verification View */
             <div className="space-y-4">
-              <FaceVerification
-                userId={userId}
-                onVerified={handleFaceVerified}
-                onFailed={handleFaceFailed}
-                onCancel={() => setStep('credentials')}
-                onSkip={loginMode === 'password' ? handleSkipFaceVerification : undefined}
-                verifyFn={verifyFn}
-              />
+              <Suspense fallback={<div className="py-10 text-center text-xs text-slate-500">Initializing biometric verification...</div>}>
+                <FaceVerification
+                  userId={userId}
+                  onVerified={handleFaceVerified}
+                  onFailed={handleFaceFailed}
+                  onCancel={() => setStep('credentials')}
+                  onSkip={loginMode === 'password' ? handleSkipFaceVerification : undefined}
+                  verifyFn={verifyFn}
+                />
+              </Suspense>
               <button
                 type="button"
                 onClick={() => setStep('credentials')}

@@ -257,9 +257,8 @@ export default function ExpenseManagementPage() {
     }
   };
 
-  // Initial load
+  // Initial load (activeTab defaults to 'dashboard', so [activeTab] loads dashboard)
   useEffect(() => {
-    fetchDashboard();
     fetchCategoriesList();
   }, []);
 
@@ -269,11 +268,12 @@ export default function ExpenseManagementPage() {
       fetchDashboard();
     } else if (activeTab === 'all') {
       fetchExpensesList(1);
-    } else if (activeTab === 'categories') {
+    } else if (activeTab === 'categories' && categories.length === 0) {
       fetchCategoriesList();
     } else if (activeTab === 'reports') {
       fetchReport();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
   // Debounced filter search for expenses list

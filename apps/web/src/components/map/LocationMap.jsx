@@ -4,6 +4,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 
 // Fix the default Leaflet marker icon issue with bundlers (Vite/Webpack)
 if (typeof L !== 'undefined' && L.Icon && L.Icon.Default) {

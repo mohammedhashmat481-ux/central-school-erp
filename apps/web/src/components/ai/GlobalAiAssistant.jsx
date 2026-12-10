@@ -135,12 +135,13 @@ export default function GlobalAiAssistant() {
     stopSpeech();
     setOrbState('listening');
 
-    const recognition = createSpeechRecognition(language, {
+    const recognition = createSpeechRecognition({
+      language,
       onStart: () => {
         setIsListening(true);
         setOrbState('listening');
       },
-      onResult: ({ finalTranscript, interimTranscript }) => {
+      onResult: ({ final: finalTranscript, interim: interimTranscript }) => {
         const transcript = finalTranscript || interimTranscript;
         if (transcript) {
           setInputText(transcript);
@@ -383,12 +384,12 @@ export default function GlobalAiAssistant() {
                 <div className="flex items-center gap-1.5">
                   <h3 className="text-sm font-bold text-[#1F2937] tracking-tight leading-tight">Qelvora AI Assistant</h3>
                   <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase tracking-wider ${
-                    activeTier === 'premium' ? 'bg-amber-400 text-slate-900 shadow-xs' : 'bg-blue-400/20 text-blue-200'
+                    activeTier === 'premium' ? 'bg-amber-400 text-slate-900 shadow-xs' : 'bg-blue-50 text-blue-700 border border-blue-200/70'
                   }`}>
                     {activeTier === 'premium' ? '⚡ Gemini 3.5' : 'Free'}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5 text-[10px] text-blue-200 font-medium">
+                <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-medium">
                   <span className={`w-1.5 h-1.5 rounded-full ${orbState === 'idle' ? 'bg-emerald-400' : 'bg-amber-400 animate-ping'}`} />
                   <span className="capitalize">{orbState} Mode</span>
                 </div>
