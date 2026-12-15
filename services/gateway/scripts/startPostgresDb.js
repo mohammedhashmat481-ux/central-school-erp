@@ -62,13 +62,12 @@ async function main() {
 
     // Run seed check via child process so the daemon does not keep the Prisma native query engine open
     try {
-      execSync('node -e "import(\'@prisma/client\').then(async ({ PrismaClient }) => { const p = new PrismaClient(); const u = await p.user.count().catch(()=>0); const r = await p.role.count().catch(()=>0); await p.\\$disconnect(); if(!u || !r) process.exit(1); })"', { cwd: rootDir, stdio: 'ignore', env: process.env });
+      execSync('node -e "import(\'@prisma/client\').then(async ({ PrismaClient }) => { const p = new PrismaClient(); const u = await p.user.count().catch(()=>0); const r = await p.role.count().catch(()=>0); await p[\'$disconnect\'](); if(!u || !r) process.exit(1); })"', { cwd: rootDir, stdio: 'ignore', env: process.env });
       console.log('✅ PostgreSQL database already contains active user and role records. Preserving database state.');
     } catch {
-      console.log('🌱 Database is empty. Seeding master demo data into PostgreSQL...');
-      execSync('node scripts/seedFullPlatformDemo.js', { cwd: rootDir, stdio: 'inherit', env: process.env });
-      execSync('node scripts/seedExamination.js', { cwd: rootDir, stdio: 'inherit', env: process.env });
-      console.log('🎉 Master PostgreSQL Database connection & seed fully established!');
+      console.log('🌱 Database is empty. Bootstrapping fresh school account...');
+      execSync('node scripts/seedFreshSchool.js', { cwd: rootDir, stdio: 'inherit', env: process.env });
+      console.log('🎉 Fresh school PostgreSQL Database connection & bootstrap established!');
     }
   } catch (err) {
     console.error('⚠️ Database sync/seed note:', err.message);

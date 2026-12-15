@@ -18,16 +18,16 @@ export default defineConfig({
     ],
   },
   server: {
-    port: 3600,
+    port: 3650,
     strictPort: true,
     host: true,
     proxy: {
       '/api': {
-        target: 'http://localhost:8010',
+        target: 'http://localhost:8020',
         changeOrigin: true,
       },
       '/uploads': {
-        target: 'http://localhost:8010',
+        target: 'http://localhost:8020',
         changeOrigin: true,
       },
     },

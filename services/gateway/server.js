@@ -57,7 +57,7 @@ try {
 
 const app = express();
 const server = http.createServer(app);
-const PORT = process.env.PORT || 8010;
+const PORT = process.env.PORT || 8020;
 
 // ── Performance Middleware ──────────────────────────────────────────────────
 // Gzip compression for all responses — reduces payload size 2-5×

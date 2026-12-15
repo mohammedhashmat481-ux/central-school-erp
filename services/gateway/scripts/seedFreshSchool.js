@@ -54,11 +54,16 @@ async function bootstrapFreshSchool() {
       { name: 'Assistant Teacher', permissions: ['attendance'] }
     ];
     for (const r of defaultRoles) {
-      await prisma.role.upsert({
-        where: { name: r.name },
-        update: {},
-        create: r
-      });
+      const existingRole = await prisma.role.findFirst({ where: { name: r.name } });
+      if (!existingRole) {
+        await prisma.role.create({
+          data: {
+            ...r,
+            rolename: r.name,
+            grantAdminPrivilege: r.permissions.includes('all')
+          }
+        });
+      }
     }
     console.log('✅ Verified default staff roles.');
 
