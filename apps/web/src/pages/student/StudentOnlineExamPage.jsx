@@ -92,7 +92,7 @@ const StudentOnlineExamPage = () => {
                 <span>Main Menu</span>
               </button>
               <button
-                onClick={() => navigate('/examination')}
+                onClick={() => navigate('/student/examination')}
                 className="px-4 py-2 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-bold border border-white/10 transition-all flex items-center gap-1.5 w-max cursor-pointer"
               >
                 <span>Offline Term Marks Cards</span>
@@ -104,6 +104,78 @@ const StudentOnlineExamPage = () => {
       </div>
 
       <div className="max-w-6xl mx-auto px-4 sm:px-6 -mt-4 space-y-6">
+        {/* ─── My Online Exam Report Cards (Completed Exams) ─────────────────── */}
+        {(() => {
+          const completedReportCards = exams.filter(
+            e => e.latestAttemptId && (e.studentStatus === 'COMPLETED' || e.latestAttemptStatus === 'EVALUATED')
+          );
+          if (completedReportCards.length === 0) return null;
+          return (
+            <div className="bg-white rounded-2xl border border-indigo-200/80 shadow-sm p-4 sm:p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Award className="w-4 h-4 text-amber-500" />
+                  <h2 className="text-sm font-black text-slate-900">My Online Exam Report Cards</h2>
+                </div>
+                <span className="text-[11px] font-bold text-slate-500">
+                  {completedReportCards.filter(e => e.isResultReleased !== false).length} Published
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {completedReportCards.map(rc => {
+                  const released = rc.isResultReleased !== false;
+                  return (
+                    <div
+                      key={`rc-${rc.id}`}
+                      className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-black uppercase">
+                            {rc.subject}
+                          </span>
+                          {released ? (
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                              rc.latestAttemptPassed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'
+                            }`}>
+                              {rc.latestAttemptPassed ? 'PASS' : 'FAIL'}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                              Pending Publish
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-bold text-slate-900 text-xs truncate mt-1">{rc.title}</p>
+                        {released ? (
+                          <p className="text-[11px] text-slate-600 font-semibold mt-0.5">
+                            Score: <strong>{rc.latestAttemptScore ?? 0} / {rc.latestAttemptMaxScore ?? rc.totalMarks}</strong> ({rc.latestAttemptPercentage ?? 0}%)
+                          </p>
+                        ) : (
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Awaiting Admin result publication
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        onClick={() => navigate(`/online-exam/result/${rc.latestAttemptId}`)}
+                        className={`px-3 py-2 rounded-xl text-[11px] font-bold shrink-0 flex items-center gap-1 cursor-pointer transition-all ${
+                          released
+                            ? 'bg-indigo-900 hover:bg-indigo-950 text-white shadow-xs'
+                            : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{released ? 'Report Card' : 'Status'}</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* ─── Filter Pills Bar ───────────────────────────────────────────────── */}
         <div className="bg-white p-2 rounded-2xl border border-slate-200/90 shadow-sm flex items-center gap-2 overflow-x-auto scrollbar-none">
           {[
@@ -237,13 +309,23 @@ const StudentOnlineExamPage = () => {
                       )}
 
                       {exam.latestAttemptId && (isFinished || exam.latestAttemptStatus === 'EVALUATED') && (
-                        <button
-                          onClick={() => navigate(`/online-exam/result/${exam.latestAttemptId}`)}
-                          className="w-full sm:w-auto px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all"
-                        >
-                          <Eye className="w-4 h-4 text-indigo-700" />
-                          <span>View Evaluation & Score</span>
-                        </button>
+                        exam.isResultReleased !== false ? (
+                          <button
+                            onClick={() => navigate(`/online-exam/result/${exam.latestAttemptId}`)}
+                            className="w-full sm:w-auto px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all shadow-xs"
+                          >
+                            <Award className="w-4 h-4 text-amber-300" />
+                            <span>View Report Card</span>
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => navigate(`/online-exam/result/${exam.latestAttemptId}`)}
+                            className="w-full sm:w-auto px-4 py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all"
+                          >
+                            <Clock className="w-4 h-4 text-amber-600" />
+                            <span>Result Pending Publish</span>
+                          </button>
+                        )
                       )}
 
                       {exam.isFuture && (

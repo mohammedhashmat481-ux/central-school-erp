@@ -187,96 +187,145 @@ router.get('/my-marks', protect, async (req, res) => {
       where: { id: targetStudentId }
     });
 
-    // Fetch marks for this student (only for published exams for student/parent roles)
-    const marks = await prisma.examMarks.findMany({
-      where: {
-        studentId: targetStudentId,
-        ...(userRole === 'student' || userRole === 'parent' ? {
-          examName: { isPublished: true }
-        } : {})
-      },
-      include: {
-        examName: {
-          include: { examType: true }
-        }
-      },
-      orderBy: { createdAt: 'asc' }
-    });
+    // Fetch marks, CCE grades, school settings, and evaluated online exams in parallel
+    const [marks, cceGrades, schoolSettings, onlineAttempts] = await Promise.all([
+      prisma.examMarks.findMany({
+        where: {
+          studentId: targetStudentId,
+          ...(userRole === 'student' || userRole === 'parent' ? {
+            examName: { isPublished: true }
+          } : {})
+        },
+        include: {
+          examName: {
+            include: { examType: true }
+          }
+        },
+        orderBy: { createdAt: 'asc' }
+      }),
+      prisma.studentCCEGrade.findMany({
+        where: { studentId: targetStudentId },
+        orderBy: [{ term: 'asc' }, { skillName: 'asc' }]
+      }),
+      prisma.schoolSettings.findFirst().catch(() => null),
+      prisma.onlineExamAttempt.findMany({
+        where: {
+          studentId: targetStudentId,
+          status: 'EVALUATED'
+        },
+        include: {
+          exam: {
+            select: { title: true, subject: true, examCode: true, academicYear: true }
+          }
+        },
+        orderBy: { submitTime: 'asc' }
+      }).catch(() => [])
+    ]);
 
-    // Group by Exam Name
+    // Group by Exam Name ID
     const examsMap = {};
     for (const m of marks) {
+      const key = m.examNameId || m.examName?.name || 'General Assessment';
       const examName = m.examName?.name || 'General Assessment';
-      if (!examsMap[examName]) {
-        examsMap[examName] = {
+      if (!examsMap[key]) {
+        examsMap[key] = {
           examNameId: m.examNameId,
           examName,
           examTypeName: m.examName?.examType?.name || 'Term Exam',
+          sequence: m.examName?.examType?.sequence ?? 99,
+          academicYear: m.examName?.academicYear || '2026-2027',
+          startDate: m.examName?.startDate || '',
+          endDate: m.examName?.endDate || '',
+          description: m.examName?.description || '',
+          isPublished: Boolean(m.examName?.isPublished),
           weightage: m.examName?.examType?.weightage || 0,
           subjects: [],
           totalMarks: 0,
           totalMaxMarks: 0,
+          passedSubjects: 0,
           isPassed: true,
         };
       }
-      examsMap[examName].subjects.push(m);
+      examsMap[key].subjects.push(m);
       if (!m.isAbsent) {
-        examsMap[examName].totalMarks += m.marksObtained;
+        examsMap[key].totalMarks += m.marksObtained;
       }
-      examsMap[examName].totalMaxMarks += m.maxMarks;
-      if (!m.isPassed) examsMap[examName].isPassed = false;
+      examsMap[key].totalMaxMarks += m.maxMarks;
+      if (m.isPassed) {
+        examsMap[key].passedSubjects += 1;
+      } else {
+        examsMap[key].isPassed = false;
+      }
     }
 
-    const examsList = Object.values(examsMap).map(e => {
-      const pct = e.totalMaxMarks > 0 ? (e.totalMarks / e.totalMaxMarks) * 100 : 0;
-      return {
-        ...e,
-        percentage: Number(pct.toFixed(2)),
-      };
-    });
-
-    // Fetch CCE Grades
-    const cceGrades = await prisma.studentCCEGrade.findMany({
-      where: { studentId: targetStudentId }
+    // Chronological exam order (sequence asc, then startDate asc)
+    const rawExamsList = Object.values(examsMap).sort((a, b) => {
+      if (a.sequence !== b.sequence) return a.sequence - b.sequence;
+      if (a.startDate && b.startDate) return a.startDate.localeCompare(b.startDate);
+      return a.examName.localeCompare(b.examName);
     });
 
     // Overall consolidated summary
     let aggregateObtained = 0;
     let aggregateMax = 0;
-    examsList.forEach(e => {
+    rawExamsList.forEach(e => {
       aggregateObtained += e.totalMarks;
       aggregateMax += e.totalMaxMarks;
     });
     const overallPct = aggregateMax > 0 ? (aggregateObtained / aggregateMax) * 100 : 0;
     const overallGradeInfo = await calculateGrade(overallPct);
 
-    // Compute live class rank within standard and section
+    // Compute live overall rank AND per-exam rank + class average in a single classmate query
     let classRank = 1;
     let totalClassmates = 1;
+    const perExamStatsMap = {}; // examNameId -> { rank, totalStudents, classAveragePercent }
     if (student?.standard && student?.section) {
       try {
+        const stdVariants = getStandardVariants(student.standard);
         const classmates = await prisma.student.findMany({
-          where: { standard: student.standard, section: student.section },
+          where: { standard: { in: stdVariants }, section: student.section, leftSchoolStatus: false },
           select: { id: true }
         });
-        totalClassmates = classmates.length;
-        const classmateMarks = await prisma.examMarks.findMany({
-          where: { standard: student.standard, section: student.section },
-          select: { studentId: true, marksObtained: true, maxMarks: true, isAbsent: true }
-        });
+        const classmateIds = classmates.map(c => c.id);
+        const classmateMarks = classmateIds.length > 0
+          ? await prisma.examMarks.findMany({
+              where: {
+                studentId: { in: classmateIds },
+                standard: { in: stdVariants },
+                section: student.section,
+                ...(userRole === 'student' || userRole === 'parent' ? {
+                  examName: { isPublished: true }
+                } : {})
+              },
+              select: { studentId: true, examNameId: true, marksObtained: true, maxMarks: true, isAbsent: true }
+            })
+          : [];
+        totalClassmates = Math.max(1, classmates.length);
         const studentTotals = {};
+        const examStudentTotals = {}; // examNameId -> { studentId -> { obtained, max } }
         classmates.forEach(c => { studentTotals[c.id] = { obtained: 0, max: 0 }; });
         classmateMarks.forEach(m => {
-          if (studentTotals[m.studentId]) {
-            if (!m.isAbsent) studentTotals[m.studentId].obtained += m.marksObtained;
-            studentTotals[m.studentId].max += m.maxMarks;
+          if (!studentTotals[m.studentId]) studentTotals[m.studentId] = { obtained: 0, max: 0 };
+          if (!m.isAbsent) studentTotals[m.studentId].obtained += m.marksObtained;
+          studentTotals[m.studentId].max += m.maxMarks;
+
+          if (m.examNameId) {
+            if (!examStudentTotals[m.examNameId]) examStudentTotals[m.examNameId] = {};
+            if (!examStudentTotals[m.examNameId][m.studentId]) {
+              examStudentTotals[m.examNameId][m.studentId] = { obtained: 0, max: 0 };
+            }
+            if (!m.isAbsent) examStudentTotals[m.examNameId][m.studentId].obtained += m.marksObtained;
+            examStudentTotals[m.examNameId][m.studentId].max += m.maxMarks;
           }
         });
-        const rankingList = Object.keys(studentTotals).map(sId => {
-          const tot = studentTotals[sId];
-          const pct = tot.max > 0 ? (tot.obtained / tot.max) * 100 : 0;
-          return { studentId: sId, pct };
-        }).sort((a, b) => b.pct - a.pct);
+
+        const rankingList = Object.keys(studentTotals)
+          .filter(sId => studentTotals[sId].max > 0)
+          .map(sId => {
+            const tot = studentTotals[sId];
+            return { studentId: sId, pct: (tot.obtained / tot.max) * 100 };
+          })
+          .sort((a, b) => b.pct - a.pct);
 
         let calculatedRank = 1;
         for (let i = 0; i < rankingList.length; i++) {
@@ -286,6 +335,32 @@ router.get('/my-marks', protect, async (req, res) => {
           if (rankingList[i].studentId === targetStudentId) {
             classRank = calculatedRank;
             break;
+          }
+        }
+
+        // Per-exam rank and class average
+        for (const [exId, stuMap] of Object.entries(examStudentTotals)) {
+          const entries = Object.entries(stuMap)
+            .filter(([, v]) => v.max > 0)
+            .map(([sId, v]) => ({ studentId: sId, pct: (v.obtained / v.max) * 100 }))
+            .sort((a, b) => b.pct - a.pct);
+          const avg = entries.length > 0
+            ? Number((entries.reduce((acc, it) => acc + it.pct, 0) / entries.length).toFixed(1))
+            : 0;
+          let exRank = 1;
+          for (let i = 0; i < entries.length; i++) {
+            if (i > 0 && entries[i].pct < entries[i - 1].pct) exRank = i + 1;
+            if (entries[i].studentId === targetStudentId) {
+              perExamStatsMap[exId] = {
+                rank: exRank,
+                totalStudents: entries.length,
+                classAveragePercent: avg
+              };
+              break;
+            }
+          }
+          if (!perExamStatsMap[exId]) {
+            perExamStatsMap[exId] = { rank: null, totalStudents: entries.length, classAveragePercent: avg };
           }
         }
       } catch (rankErr) {
@@ -298,17 +373,55 @@ router.get('/my-marks', protect, async (req, res) => {
     const displayRank = isGradeOnly ? null : classRank;
     const rankRemark = isGradeOnly ? 'Grade-Based Evaluation (Class ≤ 5)' : `Rank #${classRank} in Class`;
 
+    const examsList = await Promise.all(rawExamsList.map(async (e) => {
+      const pct = e.totalMaxMarks > 0 ? Number(((e.totalMarks / e.totalMaxMarks) * 100).toFixed(1)) : 0;
+      const gInfo = await calculateGrade(pct);
+      const exStats = perExamStatsMap[e.examNameId] || {};
+      return {
+        ...e,
+        percentage: pct,
+        grade: gInfo.grade,
+        gradePoint: gInfo.gradePoint,
+        remark: gInfo.remark,
+        rank: isGradeOnly ? null : (exStats.rank || null),
+        totalStudents: exStats.totalStudents || totalClassmates,
+        classAveragePercent: exStats.classAveragePercent ?? pct
+      };
+    }));
+
+    const onlineExams = onlineAttempts.map(a => ({
+      attemptId: a.id,
+      examId: a.examId,
+      title: a.exam?.title || 'Online Assessment',
+      subject: a.exam?.subject || 'General',
+      examCode: a.exam?.examCode || '',
+      academicYear: a.exam?.academicYear || '2026-2027',
+      scoreObtained: a.scoreObtained,
+      totalPossibleScore: a.totalPossibleScore,
+      percentage: Number((a.percentage || 0).toFixed(1)),
+      isPassed: Boolean(a.isPassed),
+      submittedAt: a.submitTime
+    }));
+
     res.json({
       status: true,
       success: true,
       data: {
         student: formatLegacyId(student),
+        schoolSettings: schoolSettings ? {
+          schoolName: schoolSettings.schoolName || 'Qelvora School CRM',
+          schoolLogo: schoolSettings.schoolLogo || '',
+          logoSubtext: schoolSettings.logoSubtext || '',
+          academicYear: schoolSettings.academicYear || '2026-2027',
+          board: schoolSettings.board || 'CBSE'
+        } : null,
         exams: examsList,
+        onlineExams,
         cceGrades: formatLegacyId(cceGrades),
         overallSummary: {
           totalObtained: aggregateObtained,
           totalMax: aggregateMax,
-          percentage: Number(overallPct.toFixed(2)),
+          percentage: Number(overallPct.toFixed(1)),
           grade: overallGradeInfo.grade,
           gradePoint: overallGradeInfo.gradePoint,
           remark: overallGradeInfo.remark,
@@ -316,17 +429,22 @@ router.get('/my-marks', protect, async (req, res) => {
           evaluationMode,
           rankRemark,
           totalStudents: totalClassmates,
+          totalExams: examsList.length,
           finalResult: examsList.every(e => e.isPassed) ? 'PASS' : 'FAIL',
         }
       },
       marks: formatLegacyId(marks.map(m => ({
         id: m.id,
+        examNameId: m.examNameId,
         subject: m.subjectName,
         examName: m.examName?.name,
+        academicYear: m.examName?.academicYear || '2026-2027',
+        examDate: m.examName?.startDate || '',
         maxMarks: m.maxMarks,
         minMarks: m.minMarks,
         marksObtained: m.marksObtained,
         grade: m.grade,
+        gradePoint: m.gradePoint,
         isAbsent: m.isAbsent,
         isPassed: m.isPassed,
         remarks: m.remarks

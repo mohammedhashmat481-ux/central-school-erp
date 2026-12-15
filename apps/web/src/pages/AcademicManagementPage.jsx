@@ -38,6 +38,7 @@ import {
   AlertTriangle,
   Building,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   LayoutGrid,
   Table as TableIcon,
@@ -85,10 +86,43 @@ const STANDARDS_LIST = [
   '9th',
   '10th',
   '11th',
-  '12th'
+  '11th Science',
+  '11th Commerce',
+  '11th Arts',
+  '12th',
+  '12th Science',
+  '12th Commerce',
+  '12th Arts'
 ];
 
 const SECTIONS_LIST = ['A', 'B', 'C', 'D', 'E'];
+const SCIENCE_COMBINATIONS = ['PCMB', 'PCMC', 'PCME', 'PCB', 'PCM'];
+const COMMERCE_COMBINATIONS = ['CEBA', 'CSBA', 'SEBA', 'HEBA', 'MEBA'];
+const ARTS_COMBINATIONS = ['HEPS', 'HEPP', 'HEGS'];
+
+function getSectionsForStandard(standard, studentsList = [], classesList = []) {
+  const stdLower = String(standard || '').toLowerCase();
+  let base = SECTIONS_LIST;
+  if (stdLower.includes('science')) base = SCIENCE_COMBINATIONS;
+  else if (stdLower.includes('commerce')) base = COMMERCE_COMBINATIONS;
+  else if (stdLower.includes('arts')) base = ARTS_COMBINATIONS;
+
+  const normStd = stdLower.replace(/[^a-z0-9]/g, '');
+  const dynamic = [];
+  if (normStd && normStd !== 'all') {
+    for (const c of classesList || []) {
+      if ((c.standard || '').toLowerCase().replace(/[^a-z0-9]/g, '') === normStd && c.section) {
+        dynamic.push(String(c.section).toUpperCase());
+      }
+    }
+    for (const s of studentsList || []) {
+      if ((s.standard || '').toLowerCase().replace(/[^a-z0-9]/g, '') === normStd && s.section) {
+        dynamic.push(String(s.section).toUpperCase());
+      }
+    }
+  }
+  return Array.from(new Set([...base, ...dynamic]));
+}
 const BLOOD_GROUPS = ['A+', 'B+', 'O+', 'AB+', 'A-', 'B-', 'O-', 'AB-'];
 const CATEGORIES = ['General', 'OBC', 'SC', 'ST', 'EWS'];
 const ACADEMIC_YEARS = ['2026-2027', '2025-2026', '2027-2028'];
@@ -477,20 +511,38 @@ export default function AcademicManagementPage() {
           if (targetSheetName && wb.Sheets[targetSheetName]) {
             const rawRows = XLSX.utils.sheet_to_json(wb.Sheets[targetSheetName], { defval: '' });
             
-            const previewRows = rawRows.slice(0, 5).map(row => ({
-              name: getVal(row, 'studentName', 'name', 'student_name', 'Student Name', 'Full Name') || '—',
-              standard: getVal(row, 'classStandard', 'standard', 'class', 'Class Standard', 'Grade') || '—',
-              section: (getVal(row, 'section', 'Section', 'sec') || 'A').toUpperCase(),
-              rollNumber: getVal(row, 'rollNumber', 'roll_no', 'Roll No', 'Roll Number') || '—',
-              parentPhone: getVal(row, 'parentPhone', 'phone', 'contact', 'Mobile', 'Parent Mobile') || '—'
-            }));
+            const resolvePreviewStdSec = (row) => {
+              let std = getVal(row, 'classStandard', 'standard', 'class', 'Class Standard', 'Grade') || 'Unspecified';
+              const stream = getVal(row, 'stream', 'Stream', 'Stream (11th/12th)', 'Branch');
+              const combo = getVal(row, 'combination', 'Combination', 'Subject Combination', 'Combination (PCMB/CEBA)').replace(/\s+/g, '').toUpperCase();
+              let sec = getVal(row, 'section', 'Section', 'sec').toUpperCase();
+              if (stream && (std === '11' || std === '11th' || std === '12' || std === '12th')) {
+                const numStd = std.startsWith('11') ? '11th' : '12th';
+                const st = stream.toLowerCase().startsWith('sci') ? 'Science' : stream.toLowerCase().startsWith('comm') ? 'Commerce' : stream.toLowerCase().startsWith('art') ? 'Arts' : stream;
+                std = `${numStd} ${st}`;
+              }
+              if (combo) {
+                sec = !sec || sec === combo ? combo : `${combo}-${sec}`;
+              }
+              return { std, sec: sec || 'A' };
+            };
+
+            const previewRows = rawRows.slice(0, 5).map(row => {
+              const { std, sec } = resolvePreviewStdSec(row);
+              return {
+                name: getVal(row, 'studentName', 'name', 'student_name', 'Student Name', 'Full Name') || '—',
+                standard: std,
+                section: sec,
+                rollNumber: getVal(row, 'rollNumber', 'roll_no', 'Roll No', 'Roll Number') || '—',
+                parentPhone: getVal(row, 'parentPhone', 'phone', 'contact', 'Mobile', 'Parent Mobile') || '—'
+              };
+            });
             setBulkFilePreview(previewRows);
 
             const breakdown = {};
             rawRows.forEach(row => {
-              const rawStd = getVal(row, 'classStandard', 'standard', 'class', 'Class Standard', 'Grade') || 'Unspecified';
-              const rawSec = (getVal(row, 'section', 'Section', 'sec') || 'A').toUpperCase();
-              const key = `${rawStd} - ${rawSec}`;
+              const { std, sec } = resolvePreviewStdSec(row);
+              const key = `${std} - ${sec}`;
               breakdown[key] = (breakdown[key] || 0) + 1;
             });
             setBulkClassBreakdown(breakdown);
@@ -546,6 +598,9 @@ export default function AcademicManagementPage() {
           created: res.summary?.created ?? 0,
           updated: res.summary?.updated ?? 0,
           failed: res.summary?.failed ?? 0,
+          accountsCreated: res.summary?.accountsCreated ?? 0,
+          defaultPassword: res.summary?.defaultPassword || 'Student@123',
+          generatedCredentials: res.summary?.generatedCredentials || [],
           classesAffected: res.summary?.classesAffected || [],
           fileName: bulkFile.name
         });
@@ -936,7 +991,7 @@ export default function AcademicManagementPage() {
                 >
                   All Sections
                 </button>
-                {SECTIONS_LIST.map(sec => {
+                {getSectionsForStandard(selectedStandard, students, classes).map(sec => {
                   const secCount = students.filter(s => {
                     const stdMatch = (s.standard || '').toLowerCase().replace(/[^a-z0-9]/g, '') === selectedStandard.toLowerCase().replace(/[^a-z0-9]/g, '');
                     return stdMatch && (s.section || '').toUpperCase() === sec;
@@ -1730,8 +1785,8 @@ export default function AcademicManagementPage() {
                         onChange={(e) => handleFormChange('section', e.target.value.toUpperCase())}
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold focus:outline-none focus:border-blue-500 cursor-pointer"
                       >
-                        {SECTIONS_LIST.map(sec => (
-                          <option key={sec} value={sec}>Section {sec}</option>
+                        {getSectionsForStandard(formData.standard, students, classes).map(sec => (
+                          <option key={sec} value={sec}>{sec}</option>
                         ))}
                       </select>
                     </div>
@@ -2328,7 +2383,7 @@ export default function AcademicManagementPage() {
                     <span>Download Pre-formatted Sample Template</span>
                   </div>
                   <p className="text-[11px] text-blue-800/80 leading-relaxed">
-                    Includes columns for Admission No, SATS No, Name, Standard, Section, Roll No, Gender, DOB, Parent Contact, and Address.
+                    Includes columns for Admission No, SATS No, Name, Standard, Stream &amp; Combination (11th/12th: Science PCMB/PCMC, Commerce CEBA/CSBA), Section, Roll No, Gender, DOB, Parent Contact, and Address.
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -2424,14 +2479,14 @@ export default function AcademicManagementPage() {
                     </div>
                     <div>
                       <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
-                        Target Section *
+                        Target Section / Combination *
                       </label>
                       <input
                         type="text"
-                        maxLength="3"
+                        maxLength="15"
                         value={bulkTargetSection}
                         onChange={(e) => setBulkTargetSection(e.target.value.toUpperCase())}
-                        placeholder="e.g. A"
+                        placeholder="e.g. A, PCMB, CEBA"
                         className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-[#93C5FD]/20 focus:border-[#29456D] outline-none"
                       />
                     </div>
@@ -2721,6 +2776,65 @@ export default function AcademicManagementPage() {
                 </span>
               </div>
             </div>
+
+            {/* Auto-Created Parent / Student Login Accounts */}
+            {bulkSuccessResult.accountsCreated > 0 && (
+              <div className="p-3.5 bg-indigo-50/80 border border-indigo-200 rounded-2xl mb-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-indigo-600" />
+                    <span>{bulkSuccessResult.accountsCreated} Parent/Student Logins Auto-Created</span>
+                  </span>
+                  <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-lg bg-white border border-indigo-200 text-indigo-700">
+                    Pass: {bulkSuccessResult.defaultPassword || 'Student@123'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-indigo-800 leading-relaxed">
+                  No registration needed — parents can sign in immediately using the generated email & default password, and change their password anytime from their Profile.
+                </p>
+                {bulkSuccessResult.generatedCredentials?.length > 0 && (
+                  <div className="max-h-24 overflow-y-auto bg-white/90 border border-indigo-100 rounded-xl p-2 space-y-1 text-[11px]">
+                    {bulkSuccessResult.generatedCredentials.slice(0, 5).map((cred, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-2 text-slate-700">
+                        <span className="font-semibold truncate">{cred.name} ({cred.standard}-{cred.section})</span>
+                        <span className="font-mono text-indigo-700 font-semibold shrink-0">{cred.loginEmail}</span>
+                      </div>
+                    ))}
+                    {bulkSuccessResult.generatedCredentials.length > 5 && (
+                      <div className="text-[10px] text-slate-500 text-center pt-0.5">
+                        +{bulkSuccessResult.generatedCredentials.length - 5} more accounts created
+                      </div>
+                    )}
+                  </div>
+                )}
+                {bulkSuccessResult.generatedCredentials?.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const XLSX = await import('xlsx');
+                      const rows = bulkSuccessResult.generatedCredentials.map((c, i) => ({
+                        'SL No': i + 1,
+                        'Admission No': c.studentId,
+                        'Student Name': c.name,
+                        'Class': c.standard,
+                        'Section': c.section,
+                        'Roll No': c.rollNumber,
+                        'Login Email': c.loginEmail,
+                        'Default Password': c.password
+                      }));
+                      const ws = XLSX.utils.json_to_sheet(rows);
+                      const wb = XLSX.utils.book_new();
+                      XLSX.utils.book_append_sheet(wb, ws, 'Student_Logins');
+                      XLSX.writeFile(wb, `Student_Parent_Logins_${new Date().toISOString().split('T')[0]}.xlsx`);
+                    }}
+                    className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Login Credentials (.xlsx)</span>
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Classes Affected Live Strength List */}
             {bulkSuccessResult.classesAffected && bulkSuccessResult.classesAffected.length > 0 && (

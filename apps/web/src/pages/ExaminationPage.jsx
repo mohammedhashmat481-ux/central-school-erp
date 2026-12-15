@@ -71,6 +71,7 @@ import {
   getGradeScales,
   getSubjects,
   getProfile,
+  getClasses,
   saveGradeScale
 } from '../services/authService';
 
@@ -136,9 +137,21 @@ const ExaminationPage = () => {
   const [cceTestTypes, setCceTestTypes] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
 
-  // Common Class / Section dropdown lists
-  const classOptions = ['10th', '9th', '8th', '7th', '6th', '5th', '4th', '3rd', '2nd', '1st', 'UKG', 'LKG', 'Nursery'];
-  const sectionOptions = ['A', 'B', 'C'];
+  // Common Class / Section dropdown lists synced dynamically with Class Management
+  const [classesList, setClassesList] = useState([]);
+  const classOptions = useMemo(() => {
+    const base = [
+      '12th Science', '12th Commerce', '12th Arts', '12th',
+      '11th Science', '11th Commerce', '11th Arts', '11th',
+      '10th', '9th', '8th', '7th', '6th', '5th', '4th', '3rd', '2nd', '1st', 'UKG', 'LKG', 'Nursery'
+    ];
+    const fromDb = (classesList || []).map(c => String(c.standard || '').trim()).filter(Boolean);
+    return Array.from(new Set([...fromDb, ...base]));
+  }, [classesList]);
+  const sectionOptions = useMemo(() => {
+    const fromDb = (classesList || []).map(c => String(c.section || '').trim().toUpperCase()).filter(Boolean);
+    return Array.from(new Set([...fromDb, 'A', 'B', 'C', 'PCMB', 'PCMC', 'CEBA', 'CSBA']));
+  }, [classesList]);
   const [subjectOptions, setSubjectOptions] = useState([
     'Mathematics',
     'Physics',
@@ -159,13 +172,18 @@ const ExaminationPage = () => {
   const loadMasterData = async () => {
     setIsLoading(true);
     try {
-      const [typesRes, namesRes, gradesRes, skillsRes, cceTypesRes] = await Promise.all([
+      const [typesRes, namesRes, gradesRes, skillsRes, cceTypesRes, classesRes] = await Promise.all([
         getExamTypes(academicYear).catch(() => ({ data: [] })),
         getExamNames(academicYear).catch(() => ({ data: [] })),
         getGradeScales().catch(() => ({ data: [] })),
         getCCESkills().catch(() => ({ data: [] })),
-        getCCETestTypes().catch(() => ({ data: [] }))
+        getCCETestTypes().catch(() => ({ data: [] })),
+        getClasses().catch(() => ({ data: [] }))
       ]);
+      const rawClasses = Array.isArray(classesRes?.data)
+        ? classesRes.data
+        : (Array.isArray(classesRes?.classes) ? classesRes.classes : []);
+      setClassesList(rawClasses);
       const defaultGradeScales = [
         { id: 'g1', grade: 'A+', minPercentage: 90, maxPercentage: 100, gradePoint: 10, remark: 'Outstanding' },
         { id: 'g2', grade: 'A',  minPercentage: 80, maxPercentage: 89,  gradePoint: 9,  remark: 'Excellent' },

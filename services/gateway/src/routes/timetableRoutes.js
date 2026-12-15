@@ -14,7 +14,22 @@ router.get('/', async (req, res) => {
     if (standard && standard !== 'All') where.standard = String(standard);
     if (section && section !== 'All') where.section = String(section);
     if (day && day !== 'All') where.day = String(day);
-    if (classId && classId !== 'All') where.classId = String(classId);
+    if (classId && classId !== 'All') {
+      const clsMatch = await prisma.class.findUnique({ where: { id: String(classId) } }).catch(() => null);
+      if (clsMatch) {
+        where.AND = [
+          ...(where.AND || []),
+          {
+            OR: [
+              { classId: String(classId) },
+              { standard: clsMatch.standard, section: clsMatch.section }
+            ]
+          }
+        ];
+      } else {
+        where.classId = String(classId);
+      }
+    }
     if (teacher && teacher !== 'All') where.teacher = String(teacher);
 
     if (teacherId && teacherId !== 'All') {
@@ -36,8 +51,8 @@ router.get('/', async (req, res) => {
             where: {
               OR: [
                 { id: lookupId },
-                { employeeId: lookupId },
-                { name: lookupId }
+                { name: { equals: lookupId, mode: 'insensitive' } },
+                { email: { equals: lookupId, mode: 'insensitive' } }
               ]
             }
           }).catch(() => null)
@@ -108,14 +123,15 @@ router.get('/', async (req, res) => {
     const teacherByName = new Map();
     teachers.forEach(t => {
       teacherById.set(t.id, t);
-      teacherById.set(t.employeeId, t);
-      teacherByName.set(t.name, t);
+      if (t.userId) teacherById.set(t.userId, t);
+      if (t.employeeId) teacherById.set(t.employeeId, t);
+      if (t.name) teacherByName.set(t.name.toLowerCase().trim(), t);
     });
 
     const formatted = timetables.map(entry => {
       const matchedClass = (entry.classId && classById.get(entry.classId)) || classByStdSec.get(`${entry.standard}-${entry.section}`);
       const matchedSubject = (entry.subjectId && subjectById.get(entry.subjectId)) || subjectByName.get(entry.subject);
-      const matchedTeacher = (entry.teacherId && teacherById.get(entry.teacherId)) || teacherByName.get(entry.teacher);
+      const matchedTeacher = (entry.teacherId && teacherById.get(entry.teacherId)) || (entry.teacher && teacherByName.get(entry.teacher.toLowerCase().trim()));
 
       const resolvedClassId = matchedClass?.id || entry.classId || null;
       const resolvedTeacherId = matchedTeacher?.id || entry.teacherId || null;
@@ -223,10 +239,12 @@ async function resolveTimetablePayload(body) {
     if (!resolvedTeacher) {
       const u = await prisma.user.findFirst({ where: { id: teacherId } }).catch(() => null);
       if (u) {
-        resolvedTeacher = await prisma.teacher.findFirst({ where: { OR: [{ userId: u.id }, { email: u.email }] } }).catch(() => null);
+        resolvedTeacher = await prisma.teacher.findFirst({
+          where: { OR: [{ userId: u.id }, { email: { equals: u.email, mode: 'insensitive' } }] }
+        }).catch(() => null);
         if (!resolvedTeacher) {
           teacher = u.name;
-          employeeId = u.employeeId || employeeId || 'FAC';
+          employeeId = employeeId || 'FAC';
         }
       }
     }

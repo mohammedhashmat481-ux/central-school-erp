@@ -133,7 +133,18 @@ export async function seedExaminationDefaults() {
   const students = await prisma.student.findMany({ take: 15 });
   const midTermExam = createdExamNames['Mid Term Examination 2026-27'];
   const fa1Exam = createdExamNames['Formative Assessment 1 (FA1) 2026-27'];
+  const fa2Exam = createdExamNames['Formative Assessment 2 (FA2) 2026-27'];
   const subjects = ['Mathematics', 'Science', 'English', 'Social Science', 'Hindi'];
+
+  const scoreToGrade = (pct) => {
+    if (pct >= 90) return { grade: 'A+', gradePoint: 10 };
+    if (pct >= 80) return { grade: 'A', gradePoint: 9 };
+    if (pct >= 70) return { grade: 'B+', gradePoint: 8 };
+    if (pct >= 60) return { grade: 'B', gradePoint: 7 };
+    if (pct >= 50) return { grade: 'C', gradePoint: 6 };
+    if (pct >= 35) return { grade: 'D', gradePoint: 5 };
+    return { grade: 'F', gradePoint: 0 };
+  };
 
   if (midTermExam && students.length > 0) {
     for (const sub of subjects) {
@@ -200,6 +211,53 @@ export async function seedExaminationDefaults() {
             enteredBy: 'Dr. Rajesh Sharma (Faculty)',
           }
         });
+      }
+
+      // Seed FA1 (out of 25) and FA2 (out of 25) historical marks for multi-exam report cards & comparison charts
+      const unitExams = [
+        { exam: fa1Exam, factor: 0.84, aaravScores: { Mathematics: 21, Science: 21, English: 20, 'Social Science': 19, Hindi: 19 }, remark: 'Strong foundational grasp in FA1' },
+        { exam: fa2Exam, factor: 0.91, aaravScores: { Mathematics: 23, Science: 22, English: 22, 'Social Science': 21, Hindi: 22 }, remark: 'Steady upward improvement in FA2' }
+      ];
+      for (const u of unitExams) {
+        if (!u.exam) continue;
+        for (const sub of subjects) {
+          const isAarav = (stu.name || '').includes('Aarav');
+          const midSubScore = isAarav
+            ? (sub === 'Mathematics' ? 98 : sub === 'Science' ? 95 : sub === 'English' ? 92 : 90)
+            : Math.min(25, Math.max(12, Math.round(25 * (0.65 + (subjects.indexOf(sub) % 3) * 0.08) * u.factor)));
+          const unitScore = isAarav ? (u.aaravScores[sub] ?? 21) : midSubScore;
+          const pct = (unitScore / 25) * 100;
+          const gInfo = scoreToGrade(pct);
+          await prisma.examMarks.upsert({
+            where: {
+              studentId_examNameId_subjectName: {
+                studentId: stu.id,
+                examNameId: u.exam.id,
+                subjectName: sub,
+              }
+            },
+            update: {},
+            create: {
+              examNameId: u.exam.id,
+              examTypeId: u.exam.examTypeId,
+              studentId: stu.id,
+              rollNumber: stu.rollNumber || '01',
+              studentName: stu.name,
+              standard: stu.standard,
+              section: stu.section,
+              subjectName: sub,
+              maxMarks: 25,
+              minMarks: 9,
+              marksObtained: unitScore,
+              isAbsent: false,
+              isPassed: unitScore >= 9,
+              grade: gInfo.grade,
+              gradePoint: gInfo.gradePoint,
+              remarks: isAarav ? u.remark : 'Consistent academic progress',
+              enteredBy: 'Dr. Rajesh Sharma (Faculty)',
+            }
+          });
+        }
       }
 
       // Seed CCE Grades for this student

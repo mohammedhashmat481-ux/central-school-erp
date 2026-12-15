@@ -26,6 +26,10 @@ export default defineConfig({
         target: 'http://localhost:8010',
         changeOrigin: true,
       },
+      '/uploads': {
+        target: 'http://localhost:8010',
+        changeOrigin: true,
+      },
     },
   },
   build: {

@@ -536,15 +536,16 @@ const DashboardPage = () => {
             setStudentProfile(studentMeRes.data);
             const classesRes = await getClasses();
             if (classesRes?.status && Array.isArray(classesRes.data)) {
-              const matchedCls = classesRes.data.find(c => 
-                c.standard === studentMeRes.data.standard && 
-                c.section === studentMeRes.data.section
+              const matchedCls = classesRes.data.find(c =>
+                c.standard?.toLowerCase().trim() === studentMeRes.data.standard?.toLowerCase().trim() &&
+                c.section?.toLowerCase().trim() === studentMeRes.data.section?.toLowerCase().trim()
               );
-              if (matchedCls) {
-                const ttRes = await getTimetables({ classId: matchedCls._id });
-                if (ttRes?.status && Array.isArray(ttRes.data)) {
-                  setStudentTimetable(ttRes.data);
-                }
+              const ttParams = matchedCls
+                ? { classId: matchedCls._id || matchedCls.id }
+                : { standard: studentMeRes.data.standard, section: studentMeRes.data.section };
+              const ttRes = await getTimetables(ttParams);
+              if (ttRes?.status && Array.isArray(ttRes.data)) {
+                setStudentTimetable(ttRes.data);
               }
             }
           }

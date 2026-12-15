@@ -63,6 +63,23 @@ const LoginPage = () => {
   const [schoolSettings, setSchoolSettings] = useState(null);
 
   useEffect(() => {
+    const prevHtmlBg = document.documentElement.style.backgroundColor;
+    const prevBodyBg = document.body.style.backgroundColor;
+    const rootEl = document.getElementById('root');
+    const prevRootBg = rootEl ? rootEl.style.backgroundColor : '';
+
+    document.documentElement.style.backgroundColor = 'transparent';
+    document.body.style.backgroundColor = 'transparent';
+    if (rootEl) rootEl.style.backgroundColor = 'transparent';
+
+    return () => {
+      document.documentElement.style.backgroundColor = prevHtmlBg;
+      document.body.style.backgroundColor = prevBodyBg;
+      if (rootEl) rootEl.style.backgroundColor = prevRootBg;
+    };
+  }, []);
+
+  useEffect(() => {
     getCompanySettings().then(res => {
       if (res?.data) {
         setSchoolSettings(res.data);
@@ -383,13 +400,8 @@ const LoginPage = () => {
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#FAFCFF] flex flex-col justify-between relative selection:bg-blue-600 selection:text-white overflow-x-hidden">
-      {/* Clean modern subtle ambient background */}
-      <div className="absolute inset-0 bg-[radial-gradient(#e2e8f0_1px,transparent_1px)] [background-size:24px_24px] opacity-70 pointer-events-none" />
-      <div className="absolute top-0 inset-x-0 h-80 bg-gradient-to-b from-blue-50/70 via-indigo-50/20 to-transparent pointer-events-none" />
-      <div className="absolute -top-32 left-1/2 -translate-x-1/2 w-full max-w-[720px] h-[360px] bg-blue-100/35 rounded-full blur-3xl pointer-events-none" />
-
-      {/* Top Brand & Status Navigation (Clean, Transparent, No Dark Header) */}
+    <div className="min-h-screen w-full bg-transparent flex flex-col justify-between relative selection:bg-blue-600 selection:text-white overflow-x-hidden">
+      {/* Top Brand & Status Navigation (Clean, 100% Transparent) */}
       <nav className="login-page-nav relative z-10 w-full max-w-5xl mx-auto px-6 pt-5 sm:pt-6 pb-2 flex items-center justify-between !bg-transparent !border-0 shadow-none">
         <div className="flex items-center gap-2.5">
           {schoolSettings?.schoolLogo ? (
@@ -429,8 +441,8 @@ const LoginPage = () => {
       </nav>
 
       {/* Main Single-Page Center Container */}
-      <main className="relative z-10 w-full max-w-[460px] mx-auto px-4 py-4 sm:py-6 flex-1 flex flex-col justify-center">
-        <div className="bg-white rounded-2xl shadow-[0_8px_30px_-6px_rgba(15,23,42,0.08),0_2px_6px_-1px_rgba(15,23,42,0.03)] border border-slate-200/80 p-7 sm:p-8">
+      <main className="relative z-10 w-full max-w-[460px] mx-auto px-4 py-4 sm:py-6 flex-1 flex flex-col justify-center bg-transparent">
+        <div className="bg-white rounded-2xl shadow-[0_12px_40px_-10px_rgba(15,23,42,0.12),0_2px_10px_-2px_rgba(15,23,42,0.04)] border border-slate-200/90 p-7 sm:p-8">
           
           {/* Card Title & Context */}
           <div className="text-center mb-6 flex flex-col items-center">

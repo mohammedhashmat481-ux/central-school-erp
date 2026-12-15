@@ -361,11 +361,13 @@ router.get(['/my-mappings', '/my-allocations'], protect, async (req, res) => {
 
     const teacherName = teacher?.name || user.name || '';
     const teacherId = teacher?.id || user.id || '';
-    const employeeId = teacher?.employeeId || user.employeeId || '';
+    const teacherUserId = teacher?.userId || user.id || '';
+    const employeeId = teacher?.employeeId || '';
 
     // Search TeacherClassSubjectMapping
+    const idCandidates = Array.from(new Set([teacherId, teacherUserId, user.id].filter(Boolean)));
     const orConditions = [];
-    if (teacherId) orConditions.push({ teacherId });
+    if (idCandidates.length > 0) orConditions.push({ teacherId: { in: idCandidates } });
     if (teacherName) orConditions.push({ teacherName: { equals: teacherName, mode: 'insensitive' } });
     if (employeeId) orConditions.push({ employeeId: { equals: employeeId, mode: 'insensitive' } });
 
@@ -383,7 +385,7 @@ router.get(['/my-mappings', '/my-allocations'], protect, async (req, res) => {
       timetableEntries = await prisma.timetable.findMany({
         where: {
           OR: [
-            ...(teacherId ? [{ teacherId }] : []),
+            ...(idCandidates.length > 0 ? [{ teacherId: { in: idCandidates } }] : []),
             ...(teacherName ? [{ teacher: { contains: teacherName, mode: 'insensitive' } }] : [])
           ]
         }
@@ -396,7 +398,7 @@ router.get(['/my-mappings', '/my-allocations'], protect, async (req, res) => {
       classTeacherClasses = await prisma.class.findMany({
         where: {
           OR: [
-            ...(teacherId ? [{ classTeacherId: teacherId }] : []),
+            ...(idCandidates.length > 0 ? [{ classTeacherId: { in: idCandidates } }] : []),
             ...(teacherName ? [{ classTeacherName: { contains: teacherName, mode: 'insensitive' } }] : [])
           ]
         }
@@ -505,18 +507,20 @@ router.post('/mappings', async (req, res) => {
     let subCode = subjectCode;
     let rm = roomNumber;
 
+    let resolvedTeacherId = teacherId || null;
     if (teacherId) {
       const t = await prisma.teacher.findFirst({
-        where: { OR: [{ id: teacherId }, { employeeId: teacherId }] }
+        where: { OR: [{ id: teacherId }, { employeeId: teacherId }, { userId: teacherId }] }
       }).catch(() => null);
       if (t) {
+        resolvedTeacherId = t.id;
         tName = t.name;
         empId = t.employeeId || 'FAC';
       } else {
         const u = await prisma.user.findFirst({ where: { id: teacherId } }).catch(() => null);
         if (u) {
           tName = u.name;
-          empId = u.employeeId || 'FAC';
+          empId = empId || 'FAC';
         }
       }
     }
@@ -545,67 +549,72 @@ router.post('/mappings', async (req, res) => {
       return res.status(400).json({ status: false, message: 'Teacher, Class, and at least one Subject are required' });
     }
 
+    const targets = subIdsToProcess.length > 0
+      ? subIdsToProcess.map(id => ({ sId: id, sName: sub, sCode: subCode }))
+      : [{ sId: null, sName: sub, sCode: subCode }];
+
     const createdList = [];
-    if (subIdsToProcess.length > 0) {
-      for (const sId of subIdsToProcess) {
-        let currentSubName = sub;
-        let currentSubCode = subCode;
-        try {
-          const sObj = await prisma.subject.findUnique({ where: { id: sId } }).catch(() => null);
-          if (sObj) {
-            currentSubName = sObj.name;
-            currentSubCode = sObj.code || null;
-          }
-        } catch (_) {}
-
-        if (!currentSubName) currentSubName = sId;
-
-        try {
-          const rec = await prisma.teacherClassSubjectMapping.create({
-            data: {
-              teacherId: teacherId || null,
-              teacherName: tName,
-              employeeId: empId || 'FAC',
-              classId: classId || null,
-              standard: std,
-              section: sec || 'A',
-              board: brd,
-              subjectId: sId || null,
-              subject: currentSubName,
-              subjectCode: currentSubCode,
-              roomNumber: rm || null
-            }
-          });
-          createdList.push({
-            _id: rec.id,
-            id: rec.id,
-            teacherId: rec.teacherId,
-            teacherName: rec.teacherName,
-            employeeId: rec.employeeId,
-            teacher: { id: rec.teacherId, _id: rec.teacherId, name: rec.teacherName, employeeId: rec.employeeId },
-            classId: rec.classId,
-            standard: rec.standard,
-            section: rec.section,
-            board: rec.board,
-            class: { id: rec.classId, _id: rec.classId, standard: rec.standard, section: rec.section, board: rec.board, roomNumber: rec.roomNumber },
-            subjectId: rec.subjectId,
-            subjectName: rec.subject,
-            subjectCode: rec.subjectCode,
-            subject: { id: rec.subjectId, _id: rec.subjectId, name: rec.subject, code: rec.subjectCode },
-            roomNumber: rec.roomNumber,
-            createdAt: rec.createdAt,
-            updatedAt: rec.updatedAt
-          });
-        } catch (dbErr) {
-          // Fallback mock record if db has issues
-          createdList.push({
-            _id: 'map-' + Date.now() + Math.random().toString(36).substring(7),
-            teacherId, teacherName: tName, employeeId: empId || 'FAC',
-            classId, standard: std, section: sec || 'A', board: brd,
-            subjectId: sId, subjectName: currentSubName, subjectCode: currentSubCode,
-            roomNumber: rm || null
-          });
+    for (const target of targets) {
+      let currentSubId = target.sId;
+      let currentSubName = target.sName;
+      let currentSubCode = target.sCode;
+      try {
+        const sObj = currentSubId
+          ? await prisma.subject.findUnique({ where: { id: currentSubId } }).catch(() => null)
+          : await prisma.subject.findFirst({ where: { name: { equals: String(currentSubName || '').trim(), mode: 'insensitive' } } }).catch(() => null);
+        if (sObj) {
+          currentSubId = sObj.id;
+          currentSubName = sObj.name;
+          currentSubCode = sObj.code || currentSubCode || null;
         }
+      } catch (_) {}
+
+      if (!currentSubName) currentSubName = currentSubId || 'Subject';
+
+      try {
+        const rec = await prisma.teacherClassSubjectMapping.create({
+          data: {
+            teacherId: resolvedTeacherId,
+            teacherName: tName,
+            employeeId: empId || 'FAC',
+            classId: classId || null,
+            standard: std,
+            section: sec || 'A',
+            board: brd,
+            subjectId: currentSubId || null,
+            subject: currentSubName,
+            subjectCode: currentSubCode,
+            roomNumber: rm || null
+          }
+        });
+        createdList.push({
+          _id: rec.id,
+          id: rec.id,
+          teacherId: rec.teacherId,
+          teacherName: rec.teacherName,
+          employeeId: rec.employeeId,
+          teacher: { id: rec.teacherId, _id: rec.teacherId, name: rec.teacherName, employeeId: rec.employeeId },
+          classId: rec.classId,
+          standard: rec.standard,
+          section: rec.section,
+          board: rec.board,
+          class: { id: rec.classId, _id: rec.classId, standard: rec.standard, section: rec.section, board: rec.board, roomNumber: rec.roomNumber },
+          subjectId: rec.subjectId,
+          subjectName: rec.subject,
+          subjectCode: rec.subjectCode,
+          subject: { id: rec.subjectId, _id: rec.subjectId, name: rec.subject, code: rec.subjectCode },
+          roomNumber: rec.roomNumber,
+          createdAt: rec.createdAt,
+          updatedAt: rec.updatedAt
+        });
+      } catch (dbErr) {
+        createdList.push({
+          _id: 'map-' + Date.now() + Math.random().toString(36).substring(7),
+          teacherId: resolvedTeacherId, teacherName: tName, employeeId: empId || 'FAC',
+          classId, standard: std, section: sec || 'A', board: brd,
+          subjectId: currentSubId, subjectName: currentSubName, subjectCode: currentSubCode,
+          roomNumber: rm || null
+        });
       }
     }
 

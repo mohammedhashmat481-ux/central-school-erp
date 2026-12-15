@@ -1,9 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../context/AuthContext';
 import toast from 'react-hot-toast';
-import { getCompanySettings } from '../../services/authService';
+import { getCompanySettings, getHomeworkList } from '../../services/authService';
+import { getMyParentNotices } from '../../services/parentNoticeService';
+import { getMyExams } from '../../services/onlineExamService';
 import {
   LayoutDashboard,
   BookOpenCheck,
@@ -336,7 +338,7 @@ const Sidebar = () => {
     (isAdmin ||
       (Array.isArray(user?.permissions) &&
         user.permissions.some(p =>
-          ['admin_panel', 'student_attendance', 'fees_management', 'expense_management', 'student_promotion', 'examination', 'online_exam', 'safe_pickup'].includes(p)
+          ['admin_panel', 'parents_management', 'student_attendance', 'fees_management', 'expense_management', 'student_promotion', 'examination', 'online_exam', 'safe_pickup'].includes(p)
         )));
   const isParentOrStudent =
     !isAdmin &&
@@ -356,6 +358,195 @@ const Sidebar = () => {
     else if (isParentOrStudent) r = 'family';
     document.documentElement.setAttribute('data-role', r);
   }, [isAdmin, isTeacher, isParentOrStudent]);
+
+  // ── LIVE STUDENT/PARENT WEB NOTIFICATIONS (NOTICES + HOMEWORK + ONLINE EXAMS) ──
+  const [unreadNoticesList, setUnreadNoticesList] = useState([]);
+  const [pendingHomeworkList, setPendingHomeworkList] = useState([]);
+  const [activeOnlineExamsList, setActiveOnlineExamsList] = useState([]);
+  const [showNotifPopover, setShowNotifPopover] = useState(false);
+  const prevAlertCountRef = useRef(null);
+
+  useEffect(() => {
+    if (!isParentOrStudent) return;
+    let cancelled = false;
+
+    const fetchAlerts = async (isPoll = false) => {
+      try {
+        const [noticesRes, hwRes, examsRes] = await Promise.allSettled([
+          getMyParentNotices({ unreadOnly: 'true' }),
+          getHomeworkList(),
+          getMyExams()
+        ]);
+        if (cancelled) return;
+
+        const notices =
+          noticesRes.status === 'fulfilled' && Array.isArray(noticesRes.value?.data)
+            ? noticesRes.value.data.filter(n => !n.isRead)
+            : [];
+        const homeworks =
+          hwRes.status === 'fulfilled' && Array.isArray(hwRes.value?.data)
+            ? hwRes.value.data.filter(h => (h.studentStatus || 'Pending') === 'Pending')
+            : [];
+        const activeExams =
+          examsRes.status === 'fulfilled' && Array.isArray(examsRes.value?.data)
+            ? examsRes.value.data.filter(ex => ['ELIGIBLE', 'IN_PROGRESS', 'UPCOMING'].includes(ex.studentStatus))
+            : [];
+
+        setUnreadNoticesList(notices);
+        setPendingHomeworkList(homeworks);
+        setActiveOnlineExamsList(activeExams);
+
+        const total = notices.length + homeworks.length + activeExams.length;
+        if (isPoll && prevAlertCountRef.current !== null && total > prevAlertCountRef.current) {
+          const latestNotice = notices[0];
+          const latestExam = activeExams[0];
+          const latestHw = homeworks[0];
+          if (latestNotice) {
+            toast(`New Notice: ${latestNotice.title}`, { icon: '🔔', duration: 5000 });
+          } else if (latestExam) {
+            toast(`Online Exam Scheduled: ${latestExam.title} (${latestExam.subject})`, { icon: '📝', duration: 5000 });
+          } else if (latestHw) {
+            toast(`New Homework (${latestHw.subject}): ${latestHw.title}`, { icon: '📚', duration: 5000 });
+          }
+        }
+        prevAlertCountRef.current = total;
+      } catch (_) {}
+    };
+
+    fetchAlerts(false);
+    const interval = setInterval(() => fetchAlerts(true), 25000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [isParentOrStudent, location.pathname]);
+
+  const totalFamilyAlerts = unreadNoticesList.length + pendingHomeworkList.length + activeOnlineExamsList.length;
+
+  const renderFamilyNotificationBell = (alignRight = false) => {
+    if (!isParentOrStudent) return null;
+    return (
+      <div className="relative">
+        <button
+          type="button"
+          onClick={() => setShowNotifPopover((prev) => !prev)}
+          className="relative p-2 rounded-xl bg-[#F3F1EA] hover:bg-[#E4E2DA] text-[#1F2937] border border-[#E4E2DA] transition-all cursor-pointer"
+          title="Notices & Homework Notifications"
+          aria-label="Notifications"
+        >
+          <Bell className={`w-4 h-4 ${totalFamilyAlerts > 0 ? 'text-[var(--accent)]' : 'text-[#475569]'}`} />
+          {totalFamilyAlerts > 0 && (
+            <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center shadow-xs">
+              {totalFamilyAlerts > 99 ? '99+' : totalFamilyAlerts}
+            </span>
+          )}
+        </button>
+
+        {showNotifPopover && (
+          <div
+            className={`absolute ${alignRight ? 'right-0' : 'left-0'} mt-2 w-72 sm:w-80 bg-white border border-slate-200 rounded-2xl shadow-2xl z-[80] overflow-hidden`}
+          >
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
+              <span className="text-xs font-black text-slate-900 uppercase tracking-wider">
+                Notifications ({totalFamilyAlerts})
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowNotifPopover(false)}
+                className="text-slate-400 hover:text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+              {totalFamilyAlerts === 0 ? (
+                <div className="p-5 text-center text-xs text-slate-500">
+                  You are all caught up! No unread notices or pending homework.
+                </div>
+              ) : (
+                <>
+                  {unreadNoticesList.slice(0, 5).map((n) => (
+                    <button
+                      key={`n-${n.id}`}
+                      type="button"
+                      onClick={() => {
+                        setShowNotifPopover(false);
+                        setIsMobileOpen(false);
+                        navigate('/student/notices');
+                      }}
+                      className="w-full text-left px-4 py-3 hover:bg-amber-50/70 transition-colors flex items-start gap-2.5 cursor-pointer"
+                    >
+                      <BellRing className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-black uppercase text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded">
+                            Notice • {n.category || 'GENERAL'}
+                          </span>
+                        </div>
+                        <p className="text-xs font-bold text-slate-900 truncate mt-1">{n.title}</p>
+                        <p className="text-[11px] text-slate-500 truncate">From: {n.senderName || 'Principal'}</p>
+                      </div>
+                    </button>
+                  ))}
+
+                  {activeOnlineExamsList.slice(0, 4).map((ex) => (
+                    <button
+                      key={`ex-${ex.id}`}
+                      type="button"
+                      onClick={() => {
+                        setShowNotifPopover(false);
+                        setIsMobileOpen(false);
+                        navigate('/student/online-exam');
+                      }}
+                      className="w-full text-left px-4 py-3 hover:bg-indigo-50/70 transition-colors flex items-start gap-2.5 cursor-pointer"
+                    >
+                      <MonitorPlay className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-black uppercase text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                            Online Exam • {ex.subject}
+                          </span>
+                          <span className="text-[10px] text-emerald-700 font-bold">{ex.studentStatus}</span>
+                        </div>
+                        <p className="text-xs font-bold text-slate-900 truncate mt-1">{ex.title}</p>
+                        <p className="text-[11px] text-slate-500 truncate">Class {ex.standard}{ex.section && ex.section !== 'All' ? ` - ${ex.section}` : ''}</p>
+                      </div>
+                    </button>
+                  ))}
+
+                  {pendingHomeworkList.slice(0, 5).map((hw) => (
+                    <button
+                      key={`hw-${hw.id || hw._id}`}
+                      type="button"
+                      onClick={() => {
+                        setShowNotifPopover(false);
+                        setIsMobileOpen(false);
+                        navigate('/student/homework');
+                      }}
+                      className="w-full text-left px-4 py-3 hover:bg-blue-50/70 transition-colors flex items-start gap-2.5 cursor-pointer"
+                    >
+                      <BookOpen className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-black uppercase text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
+                            Homework • {hw.subject}
+                          </span>
+                          <span className="text-[10px] text-slate-400 font-semibold">{hw.dueDate}</span>
+                        </div>
+                        <p className="text-xs font-bold text-slate-900 truncate mt-1">{hw.title}</p>
+                        <p className="text-[11px] text-slate-500 truncate">By: {hw.teacherName || 'Teacher'}</p>
+                      </div>
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderNavList = () => {
     return (
@@ -745,6 +936,18 @@ const Sidebar = () => {
             </Link>
 
             </>
+            )}
+
+            {/* Parents Management & Notice Broadcast Menu */}
+            {(isAdmin || hasPermission('parents_management')) && (
+            <Link
+              to="/parents-management"
+              onClick={handleLinkClick}
+              className={getLinkClass('/parents-management', location.pathname.startsWith('/parents-management') || location.pathname.startsWith('/parent-notices'))}
+            >
+              <BellRing className={`w-4 h-4 shrink-0 ${location.pathname.startsWith('/parents-management') || location.pathname.startsWith('/parent-notices') ? 'text-[var(--accent)]' : 'text-[#475569]'}`} />
+              <span>Parents Management</span>
+            </Link>
             )}
 
             {/* Student Attendance Management Module Dropdown */}
@@ -1181,7 +1384,12 @@ const Sidebar = () => {
               className={getLinkClass('/student/homework')}
             >
               <BookOpen className="w-4 h-4 text-current shrink-0" />
-              <span>Homework & Learning Map</span>
+              <span className="flex-1">Homework & Learning Map</span>
+              {pendingHomeworkList.length > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-black">
+                  {pendingHomeworkList.length}
+                </span>
+              )}
             </Link>
 
             {/* 3. Examination & Progress */}
@@ -1201,7 +1409,12 @@ const Sidebar = () => {
               className={getLinkClass('/student/online-exam')}
             >
               <MonitorPlay className="w-4 h-4 text-current shrink-0" />
-              <span>Online Exam</span>
+              <span className="flex-1">Online Exam</span>
+              {activeOnlineExamsList.length > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-black">
+                  {activeOnlineExamsList.length}
+                </span>
+              )}
             </Link>
 
             {/* 4. Fees Due & Receipts */}
@@ -1222,6 +1435,21 @@ const Sidebar = () => {
             >
               <ShieldCheck className="w-4 h-4 text-current shrink-0" />
               <span>Safe Pickup & Campus Status</span>
+            </Link>
+
+            {/* 6. Parent Notices & PTM Alerts */}
+            <Link
+              to="/student/notices"
+              onClick={handleLinkClick}
+              className={getLinkClass('/student/notices', location.pathname === '/student/notices' || location.pathname === '/student-notices')}
+            >
+              <BellRing className="w-4 h-4 text-current shrink-0" />
+              <span className="flex-1">Notices &amp; PTM Alerts</span>
+              {unreadNoticesList.length > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black">
+                  {unreadNoticesList.length}
+                </span>
+              )}
             </Link>
           </div>
         )}
@@ -1252,6 +1480,7 @@ const Sidebar = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          {renderFamilyNotificationBell(true)}
           {user?.role && (
             <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-[#F3F1EA] text-[var(--accent)] border border-[#E4E2DA]">
               {user.role}
@@ -1346,18 +1575,21 @@ const Sidebar = () => {
       )}
 
       {/* ── DESKTOP FIXED/STICKY SIDEBAR (>= md) ── */}
-      <aside className="w-72 bg-white text-[#1F2937] h-screen sticky top-0 flex-shrink-0 flex flex-col justify-between hidden lg:flex border-r border-[#E4E2DA] shadow-subtle font-sans z-30 max-h-screen overflow-hidden">
+      <aside className="w-72 bg-white text-[#1F2937] h-screen sticky top-0 flex-shrink-0 flex flex-col justify-between hidden lg:flex border-r border-[#E4E2DA] shadow-subtle font-sans z-40 max-h-screen overflow-visible">
         <div className="flex-1 flex flex-col min-h-0">
           {/* Desktop Brand Header */}
-          <div className="p-4 border-b border-[#E4E2DA] flex items-center gap-3 bg-white">
-            <div className="w-11 h-11 rounded-xl bg-white flex items-center justify-center p-1 border border-[#E4E2DA] shadow-xs shrink-0">
-              <img 
-                src={companyLogo || "/logo.png"} 
-                alt="Qelvora School CRM Logo" 
-                className="w-full h-full object-contain" 
-              />
+          <div className="p-4 border-b border-[#E4E2DA] flex items-center justify-between gap-2 bg-white">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="w-11 h-11 rounded-xl bg-white flex items-center justify-center p-1 border border-[#E4E2DA] shadow-xs shrink-0">
+                <img 
+                  src={companyLogo || "/logo.png"} 
+                  alt="Qelvora School CRM Logo" 
+                  className="w-full h-full object-contain" 
+                />
+              </div>
+              {renderSidebarBrandTitle(companyName, logoSubtext)}
             </div>
-            {renderSidebarBrandTitle(companyName, logoSubtext)}
+            {renderFamilyNotificationBell(false)}
           </div>
 
           {/* Desktop Navigation List */}
@@ -1497,12 +1729,15 @@ const Sidebar = () => {
             <Link
               to="/student/homework"
               onClick={() => setIsMobileOpen(false)}
-              className={`flex flex-col items-center gap-0.5 py-1 px-2 rounded-lg text-[10px] font-bold transition-all ${
+              className={`relative flex flex-col items-center gap-0.5 py-1 px-2 rounded-lg text-[10px] font-bold transition-all ${
                 location.pathname === '/student/homework' ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-bold' : 'text-[#5B6676] hover:text-[#1F2937] hover:bg-[#F3F1EA]'
               }`}
             >
               <BookOpen className={`w-4 h-4 ${location.pathname === '/student/homework' ? 'text-[var(--accent)]' : 'text-current'}`} />
               <span>Homework</span>
+              {pendingHomeworkList.length > 0 && (
+                <span className="absolute top-0.5 right-1 w-2 h-2 rounded-full bg-blue-600" />
+              )}
             </Link>
 
             <Link

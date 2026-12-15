@@ -36,6 +36,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../services/api';
+import { getClasses } from '../services/authService';
 import { mdToHtml } from '../utils/markdown';
 import Sidebar from '../components/ui/Sidebar';
 import KnowledgeLibraryModal from '../components/paper/KnowledgeLibraryModal';
@@ -223,15 +224,27 @@ export default function PaperPage() {
     } catch (_) {}
   }, [settings]);
 
-  // Fetch options from server
+  // Fetch options from server + merge live classes from Class Management
   const fetchOptions = async () => {
     setCurriculumLoading(true);
     setCurriculumError(false);
     try {
-      const res = await api.get('/options');
-      if (res?.data?.standards) {
-        setCurriculumOpts(res.data);
-      }
+      const [optRes, clsRes] = await Promise.allSettled([
+        api.get('/options'),
+        getClasses()
+      ]);
+      const baseOpts = optRes.status === 'fulfilled' && optRes.value?.data?.standards
+        ? optRes.value.data
+        : curriculumOpts;
+      const clsData = clsRes.status === 'fulfilled'
+        ? (Array.isArray(clsRes.value?.data) ? clsRes.value.data : (Array.isArray(clsRes.value?.classes) ? clsRes.value.classes : []))
+        : [];
+      const dbStandards = clsData.map(c => String(c.standard || '').trim()).filter(Boolean);
+      const streamDefaults = ['11th Science', '11th Commerce', '11th Arts', '12th Science', '12th Commerce', '12th Arts'];
+      setCurriculumOpts({
+        ...baseOpts,
+        standards: Array.from(new Set([...(baseOpts.standards || []), ...streamDefaults, ...dbStandards]))
+      });
     } catch (err) {
       console.warn('Using standard fallback curriculum options');
     } finally {

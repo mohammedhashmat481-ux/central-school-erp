@@ -4,6 +4,21 @@ import { protect, authorize } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
 
+const getStandardVariants = (std) => {
+  if (!std) return [];
+  const raw = String(std).trim();
+  const streamMatch = raw.match(/^(11|12)(?:st|nd|rd|th)?\s+(science|commerce|arts)$/i);
+  if (streamMatch) {
+    const num = streamMatch[1];
+    const stream = streamMatch[2].charAt(0).toUpperCase() + streamMatch[2].slice(1).toLowerCase();
+    return [...new Set([raw, `${num}th ${stream}`, `${num} ${stream}`, `Class ${num} ${stream}`, `Grade ${num} ${stream}`])];
+  }
+  const num = raw.replace(/\D/g, '');
+  if (!num) return [raw];
+  const suffix = num === '1' ? 'st' : num === '2' ? 'nd' : num === '3' ? 'rd' : 'th';
+  return [...new Set([raw, num, `${num}${suffix}`, `Class ${num}`, `Grade ${num}`])];
+};
+
 // GET /api/homework - List homework assignments based on role/class
 router.get('/', protect, async (req, res) => {
   try {
@@ -41,7 +56,7 @@ router.get('/', protect, async (req, res) => {
       }
 
       if (stu) {
-        where.standard = stu.standard;
+        where.standard = { in: getStandardVariants(stu.standard) };
         where.section = stu.section;
         studentId = stu.id;
       }

@@ -12,7 +12,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { getRoles, updateRole } from '../services/authService';
+import { getRoles, createRole, updateRole } from '../services/authService';
 import Sidebar from '../components/ui/Sidebar';
 import Spinner from '../components/ui/Spinner';
 import toast from 'react-hot-toast';
@@ -49,7 +49,9 @@ import {
   CheckCircle2,
   XCircle,
   Layers,
-  ArrowRight
+  ArrowRight,
+  Plus,
+  X
 } from 'lucide-react';
 
 // Master Module Definitions (Title Case, Clean Metadata)
@@ -191,6 +193,16 @@ const SYSTEM_MODULES = [
     isPageLevel: false
   },
   {
+    id: 'parents_management',
+    name: 'Parents Management',
+    category: 'Administration',
+    icon: Users,
+    iconBg: 'bg-blue-50 text-blue-700',
+    description: 'Send class-wise, student-wise, and whole-school notices for PTM meetings, announcements, and parent outreach',
+    isPageLevel: true,
+    pageLevelLabel: 'Full Notice & Directory Access'
+  },
+  {
     id: 'class_sessions',
     name: 'Class Sessions Logs',
     category: 'Administration',
@@ -322,109 +334,144 @@ export default function AccessPrivilegePage() {
 
   // Role Permissions Mapping: { [roleId]: { [moduleId]: { allowed: boolean, read: 'all'|'own'|'none', create: boolean, update: 'all'|'own'|'none' } } }
   const [rolePermissions, setRolePermissions] = useState({});
+  const [showNewRoleModal, setShowNewRoleModal] = useState(false);
+  const [newRoleForm, setNewRoleForm] = useState({ name: '', code: '', grantAdmin: false });
+  const [creatingRole, setCreatingRole] = useState(false);
 
   // Fetch Roles from Backend
   const fetchRolesData = useCallback(async () => {
     setLoadingRoles(true);
+    const baseRoles = [
+      { id: 'super_admin', name: 'Super Admin', code: 'SADM', isSystem: true, grantAdmin: true, description: 'Full organizational access and administration controls.' },
+      { id: 'admin', name: 'Administrator', code: 'ADMIN', isSystem: true, grantAdmin: true, description: 'Institutional administration, settings, and faculty governance.' },
+      { id: 'principal', name: 'School Principal', code: 'PRIN', isSystem: true, grantAdmin: true, description: 'Academic leadership, appraisals, timetable approvals, and school metrics.' },
+      { id: 'hod', name: 'Department Head (HOD)', code: 'HOD', isSystem: true, grantAdmin: false, description: 'Department curricula, faculty reviews, and subject assignments.' },
+      { id: 'teacher', name: 'Teaching Faculty', code: 'TCHR', isSystem: true, grantAdmin: false, description: 'Classroom teaching, student marks entry, attendance, and homework.' },
+      { id: 'student_parent', name: 'Student & Parents', code: 'STDP', isSystem: true, grantAdmin: false, description: 'Portal access to view timetable, homework, fee receipts, and pickup.' }
+    ];
+
     try {
       const res = await getRoles();
-      if (res?.status && Array.isArray(res.data)) {
-        // Base pre-defined roles with Title Case labels
-        const baseRoles = [
-          { id: 'super_admin', name: 'Super Admin', code: 'SADM', isSystem: true, grantAdmin: true, description: 'Full organizational access and administration controls.' },
-          { id: 'admin', name: 'Administrator', code: 'ADMIN', isSystem: true, grantAdmin: true, description: 'Institutional administration, settings, and faculty governance.' },
-          { id: 'principal', name: 'School Principal', code: 'PRIN', isSystem: true, grantAdmin: true, description: 'Academic leadership, appraisals, timetable approvals, and school metrics.' },
-          { id: 'hod', name: 'Department Head (HOD)', code: 'HOD', isSystem: true, grantAdmin: false, description: 'Department curricula, faculty reviews, and subject assignments.' },
-          { id: 'teacher', name: 'Teaching Faculty', code: 'TCHR', isSystem: true, grantAdmin: false, description: 'Classroom teaching, student marks entry, attendance, and homework.' },
-          { id: 'student_parent', name: 'Student & Parents', code: 'STDP', isSystem: true, grantAdmin: false, description: 'Portal access to view timetable, homework, fee receipts, and pickup.' }
-        ];
+      const apiRoles = res?.status && Array.isArray(res.data) ? res.data : [];
 
-        // Merge API roles
-        const mergedRoles = [...baseRoles];
-        res.data.forEach(r => {
-          const rId = r.id || r._id || r.RoleCode?.toLowerCase();
-          if (!mergedRoles.some(br => br.id === rId || br.code === r.RoleCode)) {
-            mergedRoles.push({
-              id: r.id || r._id,
-              name: r.Rolename || r.name || r.RoleCode,
-              code: r.RoleCode || r.code,
-              isSystem: false,
-              grantAdmin: Boolean(r.GrantAdminPrivilege || r.grantAdminPrivilege),
-              description: `Custom security role: ${r.Rolename || r.RoleCode}`,
-              rawRole: r
-            });
-          }
+      const findMatchingApiRole = (br) => {
+        const brCode = br.code.toLowerCase();
+        const brName = br.name.toLowerCase();
+        return apiRoles.find(r => {
+          const rc = String(r.RoleCode || r.roleCode || '').toLowerCase();
+          const rn = String(r.Rolename || r.rolename || r.name || '').toLowerCase();
+          return (rc && rc === brCode) || (rn && (rn === brName || (brCode === 'tchr' && rn === 'teacher') || (brCode === 'hod' && rn.includes('department head'))));
         });
+      };
 
-        setRoles(mergedRoles);
+      const mergedRoles = baseRoles.map(br => {
+        const matched = findMatchingApiRole(br);
+        return matched
+          ? {
+              ...br,
+              grantAdmin: matched.GrantAdminPrivilege !== undefined ? Boolean(matched.GrantAdminPrivilege) : br.grantAdmin,
+              rawRole: matched
+            }
+          : br;
+      });
 
-        // Initialize granular permissions for each role
-        const initialPerms = {};
-        mergedRoles.forEach(role => {
-          const isSuper = role.id === 'super_admin' || role.id === 'admin' || role.grantAdmin;
-          const isTeacher = role.code === 'TCHR' || role.id === 'teacher';
-          const isStudent = role.code === 'STDP' || role.id === 'student_parent';
+      apiRoles.forEach(r => {
+        const rId = r.id || r._id || r.RoleCode?.toLowerCase();
+        const rCode = String(r.RoleCode || r.roleCode || '').toLowerCase();
+        const rName = String(r.Rolename || r.rolename || r.name || '').toLowerCase();
+        const alreadyMerged = mergedRoles.some(br =>
+          br.rawRole?.id === (r.id || r._id) ||
+          br.id === rId ||
+          (rCode && br.code.toLowerCase() === rCode) ||
+          (rName && br.name.toLowerCase() === rName)
+        );
+        if (!alreadyMerged) {
+          mergedRoles.push({
+            id: r.id || r._id,
+            name: r.Rolename || r.rolename || r.name || r.RoleCode,
+            code: r.RoleCode || r.roleCode || r.code,
+            isSystem: false,
+            grantAdmin: Boolean(r.GrantAdminPrivilege || r.grantAdminPrivilege),
+            description: `Custom security role: ${r.Rolename || r.rolename || r.name || r.RoleCode}`,
+            rawRole: r
+          });
+        }
+      });
 
-          const modMap = {};
-          SYSTEM_MODULES.forEach(mod => {
-            let allowed = true;
-            let read = 'all';
-            let create = true;
-            let update = 'all';
+      setRoles(mergedRoles);
 
-            if (isSuper) {
-              allowed = true;
-              read = 'all';
-              create = true;
-              update = 'all';
-            } else if (isTeacher) {
-              if (['admin_panel', 'access_privilege', 'employees', 'student_promotion'].includes(mod.id)) {
-                allowed = false;
-                read = 'none';
-                create = false;
-                update = 'none';
-              } else if (['attendance', 'student_attendance', 'timetable', 'examination', 'online_exam'].includes(mod.id)) {
-                allowed = true;
-                read = 'own';
-                create = true;
-                update = 'own';
-              } else {
-                allowed = ['dashboard', 'reports', 'ai_assist'].includes(mod.id);
-                read = 'all';
-                create = false;
-                update = 'none';
-              }
-            } else if (isStudent) {
-              allowed = mod.category === 'Student & Parent Portal' || mod.id === 'dashboard';
-              read = 'own';
+      // Initialize granular permissions for each role (prefer persisted DB permissions when present)
+      const initialPerms = {};
+      mergedRoles.forEach(role => {
+        const apiPerms = Array.isArray(role.rawRole?.permissions) ? role.rawRole.permissions : null;
+        const hasExactModulePerms = apiPerms && apiPerms.some(p => SYSTEM_MODULES.some(m => m.id === p));
+        const isSuper = role.id === 'super_admin' || role.id === 'admin' || (role.grantAdmin && !hasExactModulePerms);
+        const isTeacher = role.code === 'TCHR' || role.id === 'teacher';
+        const isStudent = role.code === 'STDP' || role.id === 'student_parent';
+
+        const modMap = {};
+        SYSTEM_MODULES.forEach(mod => {
+          let allowed = true;
+          let read = 'all';
+          let create = true;
+          let update = 'all';
+
+          if (hasExactModulePerms) {
+            allowed = apiPerms.includes('all') || apiPerms.includes(mod.id);
+            read = allowed ? (isTeacher ? 'own' : 'all') : 'none';
+            create = allowed && !isStudent;
+            update = allowed ? (isTeacher ? 'own' : isStudent ? 'none' : 'all') : 'none';
+          } else if (isSuper) {
+            allowed = true;
+            read = 'all';
+            create = true;
+            update = 'all';
+          } else if (isTeacher) {
+            if (['admin_panel', 'access_privilege', 'employees', 'student_promotion'].includes(mod.id)) {
+              allowed = false;
+              read = 'none';
               create = false;
               update = 'none';
+            } else if (['attendance', 'student_attendance', 'timetable', 'examination', 'online_exam'].includes(mod.id)) {
+              allowed = true;
+              read = 'own';
+              create = true;
+              update = 'own';
             } else {
-              // Custom API role
-              const apiPerms = role.rawRole?.permissions || [];
-              if (apiPerms.includes('all')) {
-                allowed = true;
-              } else if (apiPerms.length > 0) {
-                allowed = apiPerms.some(p => mod.id.includes(p) || p.includes(mod.id));
-              } else {
-                allowed = true;
-              }
-              read = allowed ? 'all' : 'none';
-              create = allowed;
-              update = allowed ? 'all' : 'none';
+              allowed = ['dashboard', 'reports', 'ai_assist'].includes(mod.id);
+              read = 'all';
+              create = false;
+              update = 'none';
             }
+          } else if (isStudent) {
+            allowed = mod.category === 'Student & Parent Portal' || mod.id === 'dashboard';
+            read = 'own';
+            create = false;
+            update = 'none';
+          } else {
+            if (apiPerms && apiPerms.includes('all')) {
+              allowed = true;
+            } else if (apiPerms && apiPerms.length > 0) {
+              allowed = apiPerms.some(p => mod.id.includes(p) || p.includes(mod.id));
+            } else {
+              allowed = true;
+            }
+            read = allowed ? 'all' : 'none';
+            create = allowed;
+            update = allowed ? 'all' : 'none';
+          }
 
-            modMap[mod.id] = { allowed, read, create, update };
-          });
-
-          initialPerms[role.id] = modMap;
+          modMap[mod.id] = { allowed, read, create, update };
         });
 
-        setRolePermissions(initialPerms);
-      }
+        initialPerms[role.id] = modMap;
+      });
+
+      setRolePermissions(initialPerms);
     } catch (err) {
       console.error('Failed to load roles for Access Privilege:', err);
-      toast.error('Could not load security roles.');
+      setRoles(baseRoles);
+      toast.error('Loaded default security roles (offline fallback).');
     } finally {
       setLoadingRoles(false);
     }
@@ -547,14 +594,29 @@ export default function AccessPrivilegePage() {
         .filter(([_, perm]) => perm.allowed)
         .map(([key]) => key);
 
+      const grantAdminVal =
+        allowedModuleKeys.includes('admin_panel') ||
+        allowedModuleKeys.includes('access_privilege') ||
+        Boolean(currentRole.grantAdmin);
+
       if (currentRole.rawRole?.id || currentRole.rawRole?._id) {
         const roleId = currentRole.rawRole.id || currentRole.rawRole._id;
         await updateRole(roleId, {
           Rolename: currentRole.name,
           RoleCode: currentRole.code,
           permissions: allowedModuleKeys,
-          GrantAdminPrivilege: currentRole.grantAdmin
+          GrantAdminPrivilege: grantAdminVal
         });
+      } else {
+        const created = await createRole({
+          Rolename: currentRole.name,
+          RoleCode: currentRole.code,
+          permissions: allowedModuleKeys,
+          GrantAdminPrivilege: grantAdminVal
+        });
+        if (created?.data) {
+          setRoles(prev => prev.map(r => r.id === currentRole.id ? { ...r, rawRole: created.data } : r));
+        }
       }
 
       toast.success(`Access privileges saved for ${currentRole.name}`);
@@ -563,6 +625,34 @@ export default function AccessPrivilegePage() {
       toast.error('Failed to save access privileges.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCreateNewRole = async (e) => {
+    e.preventDefault();
+    if (!newRoleForm.name.trim()) {
+      toast.error('Role name is required');
+      return;
+    }
+    setCreatingRole(true);
+    try {
+      const res = await createRole({
+        Rolename: newRoleForm.name.trim(),
+        RoleCode: newRoleForm.code.trim().toUpperCase() || 'AUTO-GENERATED',
+        GrantAdminPrivilege: Boolean(newRoleForm.grantAdmin),
+        permissions: newRoleForm.grantAdmin ? ['all'] : ['dashboard', 'reports']
+      });
+      toast.success(`Role "${newRoleForm.name.trim()}" created`);
+      setShowNewRoleModal(false);
+      setNewRoleForm({ name: '', code: '', grantAdmin: false });
+      await fetchRolesData();
+      if (res?.data?.id || res?.data?._id) {
+        setSelectedRoleId(res.data.id || res.data._id);
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || err.message || 'Failed to create role');
+    } finally {
+      setCreatingRole(false);
     }
   };
 
@@ -590,9 +680,9 @@ export default function AccessPrivilegePage() {
   }, [activeCategory, searchQuery]);
 
   return (
-    <div className="min-h-screen lg:h-screen w-full max-w-full overflow-x-hidden flex flex-col lg:flex-row bg-[var(--bg)] text-[#1F2937] font-sans lg:overflow-hidden">
+    <div className="min-h-screen w-full flex flex-col lg:flex-row bg-[var(--bg)] text-[#1F2937] font-sans">
       <Sidebar />
-      <div className="flex-1 w-full max-w-full min-w-0 min-h-0 lg:h-screen lg:overflow-y-auto overflow-x-hidden bg-[var(--bg)] p-3 sm:p-5 lg:p-6 pb-28 lg:pb-12">
+      <div className="flex-1 w-full min-w-0 bg-[var(--bg)] p-3 sm:p-5 lg:p-6 pb-28 lg:pb-12">
         
         {/* Unified Executive Header */}
         <div className="mb-4 bg-white border border-[#E4E2DA] rounded-xl p-3.5 sm:p-4 shadow-2xs flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
@@ -616,6 +706,14 @@ export default function AccessPrivilegePage() {
           </div>
 
           <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+            <button
+              onClick={() => setShowNewRoleModal(true)}
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold transition-all shadow-2xs flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New Role</span>
+            </button>
+
             <button
               onClick={fetchRolesData}
               disabled={loadingRoles}
@@ -957,6 +1055,71 @@ export default function AccessPrivilegePage() {
         </div>
 
       </div>
+
+      {/* Create New Role Modal */}
+      {showNewRoleModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-[#172B4D]" />
+                <span>Create Security Role</span>
+              </h3>
+              <button type="button" onClick={() => setShowNewRoleModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateNewRole} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Role Name *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Accountant, Vice Principal, Librarian"
+                  value={newRoleForm.name}
+                  onChange={(e) => setNewRoleForm({ ...newRoleForm, name: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Role Code (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="e.g. ACCT (auto-generated if blank)"
+                  value={newRoleForm.code}
+                  onChange={(e) => setNewRoleForm({ ...newRoleForm, code: e.target.value.toUpperCase() })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
+                />
+              </div>
+              <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newRoleForm.grantAdmin}
+                  onChange={(e) => setNewRoleForm({ ...newRoleForm, grantAdmin: e.target.checked })}
+                  className="w-4 h-4 rounded text-[#172B4D]"
+                />
+                <span className="font-semibold text-slate-700">Grant Full Admin Privilege</span>
+              </label>
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewRoleModal(false)}
+                  className="flex-1 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingRole}
+                  className="flex-1 py-2 bg-[#172B4D] hover:bg-[#29456D] text-white rounded-xl font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {creatingRole ? 'Creating...' : 'Create Role'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

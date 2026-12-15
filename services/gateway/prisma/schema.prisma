@@ -1079,3 +1079,52 @@ model TeacherDailyWork {
   @@index([schoolId, date])
 }
 
+model ParentNotice {
+  id                  String   @id @default(uuid())
+  targetType          String   @default("CLASS") // "ALL" | "CLASS" | "STUDENT"
+  targetStandard      String   @default("")      // e.g. "10th"
+  targetSection       String   @default("")      // e.g. "A" or "" for all sections in class
+  targetStudentIds    String[] @default([])      // Student.id list when targetType == "STUDENT"
+  category            String   @default("ANNOUNCEMENT") // "PTM" | "ANNOUNCEMENT" | "URGENT" | "ACADEMIC" | "FEE" | "EVENT" | "INDIVIDUAL"
+  priority            String   @default("NORMAL") // "NORMAL" | "IMPORTANT" | "URGENT"
+  title               String
+  message             String
+  meetingDate         String?  @default("")
+  meetingTime         String?  @default("")
+  venue               String?  @default("")
+  requiresAck         Boolean  @default(false)
+  academicYear        String   @default("2026-2027")
+  senderId            String?
+  senderName          String   @default("Principal")
+  senderRole          String   @default("Principal")
+  totalRecipients     Int      @default(0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  reads               ParentNoticeRead[]
+
+  @@index([targetType, targetStandard, targetSection])
+  @@index([category])
+  @@index([priority])
+  @@index([createdAt])
+  @@index([academicYear])
+}
+
+model ParentNoticeRead {
+  id              String   @id @default(uuid())
+  noticeId        String
+  studentId       String
+  readByUserId    String?
+  readByName      String?  @default("")
+  acknowledged    Boolean  @default(false)
+  readAt          DateTime @default(now())
+  acknowledgedAt  DateTime?
+
+  notice          ParentNotice @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+
+  @@unique([noticeId, studentId])
+  @@index([studentId])
+  @@index([noticeId])
+}
+
+

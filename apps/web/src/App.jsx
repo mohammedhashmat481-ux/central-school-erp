@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useEffect } from 'react';
 import { getCompanySettings } from './services/authService';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -51,6 +51,16 @@ const StudentSafePickupPage = lazy(() => import('./pages/student/StudentSafePick
 const AccessPrivilegePage   = lazy(() => import('./pages/AccessPrivilegePage'));
 const TeacherDailyWorkPage  = lazy(() => import('./pages/TeacherDailyWorkPage'));
 const AdminTeachersWorkDonePage = lazy(() => import('./pages/AdminTeachersWorkDonePage'));
+const ParentsManagementPage = lazy(() => import('./pages/ParentsManagementPage'));
+const StudentNoticesPage    = lazy(() => import('./pages/student/StudentNoticesPage'));
+
+function ScrollToTopOnNavigate() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [pathname]);
+  return null;
+}
 
 // ─── Shared skeleton shown while any lazy page loads ──────────
 function PageLoader() {
@@ -153,6 +163,7 @@ function App() {
     <AuthProvider>
       <ModalProvider>
         <Router>
+        <ScrollToTopOnNavigate />
         <Toaster position="top-right" />
         <AuthenticatedAiAssistant />
         <ErrorBoundary>
@@ -172,6 +183,8 @@ function App() {
             <Route path="/daily-work-done"     element={<TeacherDailyWorkPage />} />
             <Route path="/admin/teachers-work-done" element={<AdminTeachersWorkDonePage />} />
             <Route path="/teachers-work-done"  element={<AdminTeachersWorkDonePage />} />
+            <Route path="/parents-management"  element={<ParentsManagementPage />} />
+            <Route path="/parent-notices"      element={<ParentsManagementPage />} />
             
             {/* Student & Parents Dedicated Portal Pages */}
             <Route path="/student/profile"     element={<StudentProfilePage />} />
@@ -188,6 +201,8 @@ function App() {
             <Route path="/student/fees"        element={<StudentFeesPage />} />
             <Route path="/student-fees"        element={<StudentFeesPage />} />
             <Route path="/student/safe-pickup" element={<StudentSafePickupPage />} />
+            <Route path="/student/notices"     element={<StudentNoticesPage />} />
+            <Route path="/student-notices"     element={<StudentNoticesPage />} />
             <Route path="/student-safe-pickup" element={<StudentSafePickupPage />} />
 
             <Route path="/student"             element={<StudentProfilePage />} />

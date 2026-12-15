@@ -46,6 +46,8 @@ backend/data/
 services/gateway/uploads/resources/[0-9]*
 services/gateway/uploads/study-materials/*
 services/gateway/uploads/expenses/*
+services/gateway/uploads/question_papers/*
+services/gateway/uploads/avatars/*
 
 # Media & Demo Recordings
 *.png

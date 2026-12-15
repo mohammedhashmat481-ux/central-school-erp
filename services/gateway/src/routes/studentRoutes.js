@@ -1,9 +1,127 @@
 import express from 'express';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
+import bcrypt from 'bcryptjs';
+import { randomUUID } from 'crypto';
 import { prisma, formatLegacyId } from '../db/prisma.js';
 import { protect } from '../middleware/authMiddleware.js';
 import cache from '../lib/cache.js';
+
+const DEFAULT_STUDENT_PASSWORD = 'Student@123';
+
+function buildStudentLoginEmail(studentName, rollNumber, studentId, standard, section, usedEmailsSet) {
+  const words = String(studentName || '')
+    .trim()
+    .split(/\s+/)
+    .map(w => w.replace(/[^a-zA-Z0-9]/g, '').toLowerCase())
+    .filter(Boolean);
+  const nameSlug = (words.length > 0 ? words[words.length - 1] : 'student') || 'student';
+
+  const rollSlug = String(rollNumber || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  const admSlug = String(studentId || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  const numPart = rollSlug || (admSlug ? admSlug.slice(-4) : '1');
+
+  let candidate = `${nameSlug}${numPart}@gmail.com`;
+  if (usedEmailsSet.has(candidate)) {
+    const stdSlug = String(standard || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    const secSlug = String(section || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    const classCandidate = `${nameSlug}${numPart}.${stdSlug}${secSlug}@gmail.com`;
+    if (stdSlug && !usedEmailsSet.has(classCandidate)) {
+      candidate = classCandidate;
+    } else if (admSlug && !usedEmailsSet.has(`${nameSlug}${numPart}.${admSlug}@gmail.com`)) {
+      candidate = `${nameSlug}${numPart}.${admSlug}@gmail.com`;
+    } else {
+      let counter = 2;
+      while (usedEmailsSet.has(`${nameSlug}${numPart}_${counter}@gmail.com`)) {
+        counter += 1;
+      }
+      candidate = `${nameSlug}${numPart}_${counter}@gmail.com`;
+    }
+  }
+
+  usedEmailsSet.add(candidate);
+  return candidate;
+}
+
+async function provisionStudentUserAccounts(studentsList) {
+  const unlinked = (studentsList || []).filter(s => s && !s.userId);
+  if (unlinked.length === 0) return [];
+
+  const existingUsers = await prisma.user.findMany({
+    select: { email: true }
+  });
+  const usedEmailsSet = new Set(
+    existingUsers.map(u => String(u.email || '').toLowerCase().trim()).filter(Boolean)
+  );
+
+  const defaultPasswordHash = await bcrypt.hash(DEFAULT_STUDENT_PASSWORD, 10);
+  const usersToCreate = [];
+  const studentLinks = [];
+  const generatedCredentials = [];
+
+  for (const s of unlinked) {
+    const loginEmail = buildStudentLoginEmail(
+      s.name,
+      s.rollNumber,
+      s.studentId,
+      s.standard,
+      s.section,
+      usedEmailsSet
+    );
+    const userId = randomUUID();
+    usersToCreate.push({
+      id: userId,
+      name: s.name,
+      email: loginEmail,
+      phone: null,
+      password_hash: defaultPasswordHash,
+      role: 'student',
+      skip_face: true,
+      skip_location: true,
+      isActive: true
+    });
+    studentLinks.push({
+      studentDbId: s.id,
+      userId,
+      emailToSet: s.email && String(s.email).trim() ? undefined : loginEmail
+    });
+    generatedCredentials.push({
+      studentId: s.studentId,
+      name: s.name,
+      standard: s.standard,
+      section: s.section,
+      rollNumber: s.rollNumber || '',
+      loginEmail,
+      password: DEFAULT_STUDENT_PASSWORD
+    });
+  }
+
+  const CREATE_CHUNK = 500;
+  for (let i = 0; i < usersToCreate.length; i += CREATE_CHUNK) {
+    await prisma.user.createMany({
+      data: usersToCreate.slice(i, i + CREATE_CHUNK),
+      skipDuplicates: true
+    });
+  }
+
+  const LINK_CONCURRENCY = 50;
+  for (let i = 0; i < studentLinks.length; i += LINK_CONCURRENCY) {
+    const chunk = studentLinks.slice(i, i + LINK_CONCURRENCY);
+    await Promise.all(
+      chunk.map(link =>
+        prisma.student.update({
+          where: { id: link.studentDbId },
+          data: {
+            userId: link.userId,
+            ...(link.emailToSet ? { email: link.emailToSet } : {})
+          }
+        })
+      )
+    );
+  }
+
+  return generatedCredentials;
+}
 
 const router = express.Router();
 
@@ -80,12 +198,22 @@ function parseIndianOrIsoDate(dateVal) {
 // Standardize class standard naming (e.g. 10 -> '10th', '10th' -> '10th', 'NURSERY' -> 'Nursery')
 function normalizeStandard(val) {
   if (!val) return '';
-  const s = String(val).trim().replace(/^class\s+/i, '').trim();
+  const s = String(val).trim().replace(/^(class|grade|std)\s+/i, '').trim();
   const lower = s.toLowerCase();
   if (['nursery', 'nur'].includes(lower)) return 'Nursery';
   if (['lkg', 'l.k.g.'].includes(lower)) return 'LKG';
   if (['ukg', 'u.k.g.'].includes(lower)) return 'UKG';
-  
+
+  // Detect 11th / 12th with stream (e.g. "12th Science", "12 comm", "11th Arts", "1st PUC Science")
+  const streamMatch = lower.match(/^(11|12|1st\s*puc|2nd\s*puc|xi|xii)(?:st|nd|rd|th)?[\s\-_/]+(sci(?:ence)?|comm(?:erce)?|arts?|humanities)(?:\b.*)?$/i);
+  if (streamMatch) {
+    const rawNum = streamMatch[1].toLowerCase();
+    const num = (rawNum.includes('11') || rawNum.includes('1st') || rawNum === 'xi') ? '11th' : '12th';
+    const rawStream = streamMatch[2].toLowerCase();
+    const stream = rawStream.startsWith('sci') ? 'Science' : rawStream.startsWith('comm') ? 'Commerce' : 'Arts';
+    return `${num} ${stream}`;
+  }
+
   const numMatch = s.match(/^(\d+)(st|nd|rd|th)?$/i);
   if (numMatch) {
     const n = parseInt(numMatch[1], 10);
@@ -93,6 +221,33 @@ function normalizeStandard(val) {
     return suffix;
   }
   return s;
+}
+
+const STREAM_COMBO_MAP = {
+  PCMB: 'Science',
+  PCMC: 'Science',
+  PCME: 'Science',
+  PCMS: 'Science',
+  PCB: 'Science',
+  PCM: 'Science',
+  CEBA: 'Commerce',
+  CSBA: 'Commerce',
+  SEBA: 'Commerce',
+  HEBA: 'Commerce',
+  MEBA: 'Commerce',
+  PEBA: 'Commerce',
+  HEPS: 'Arts',
+  HEPP: 'Arts',
+  HEGS: 'Arts'
+};
+
+function normalizeStreamLabel(val) {
+  const lower = String(val || '').trim().toLowerCase();
+  if (!lower) return '';
+  if (lower.startsWith('sci')) return 'Science';
+  if (lower.startsWith('comm')) return 'Commerce';
+  if (lower.startsWith('art') || lower.startsWith('hum')) return 'Arts';
+  return String(val).trim();
 }
 
 // Normalizer for row keys from Excel/CSV headers
@@ -134,15 +289,34 @@ function normalizeRowData(row) {
 
   const name = getVal('studentName', 'name', 'student_name', 'Student Name', 'Full Name', 'Name of Student');
   const rawStandard = getVal('classStandard', 'standard', 'class', 'Class', 'Standard', 'Grade');
-  const standard = normalizeStandard(rawStandard);
+  let standard = normalizeStandard(rawStandard);
+  const rawStream = getVal('stream', 'Stream', 'Stream (11th/12th)', 'Branch', 'Faculty');
+  const rawCombo = getVal('combination', 'Combination', 'Subject Combination', 'Combination (PCMB/CEBA)', 'Subjects', 'Stream Combination');
   const rawSection = getVal('section', 'Section', 'sec');
-  const section = rawSection ? rawSection.toUpperCase() : '';
+
+  const comboClean = rawCombo ? rawCombo.replace(/\s+/g, '').toUpperCase() : '';
+  let streamLabel = normalizeStreamLabel(rawStream);
+  if (!streamLabel && comboClean && STREAM_COMBO_MAP[comboClean]) {
+    streamLabel = STREAM_COMBO_MAP[comboClean];
+  }
+  if ((standard === '11th' || standard === '12th') && streamLabel) {
+    standard = `${standard} ${streamLabel}`;
+  }
+
+  let section = rawSection ? rawSection.toUpperCase() : '';
+  if (comboClean) {
+    if (!section || section === comboClean) {
+      section = comboClean;
+    } else if (!section.includes(comboClean)) {
+      section = `${comboClean}-${section}`;
+    }
+  }
   const admissionNumber = getVal('admissionNumber', 'studentId', 'admission_no', 'Admission No', 'Admission Number', 'Student ID', 'Roll/Adm No');
   const rollNumber = getVal('rollNumber', 'roll_no', 'Roll No', 'Roll Number', 'Roll');
   const genderRaw = getVal('gender', 'Gender', 'Sex');
-  const gender = ['f', 'female', 'girl'].includes(genderRaw.toLowerCase()) ? 'Female' : 'Male';
-  const rawDob = getVal('dob', 'DOB', 'dateOfBirth', 'Date of Birth', 'Birth Date') || '2010-01-01';
-  const dob = parseIndianOrIsoDate(rawDob) || '2010-01-01';
+  const gender = !genderRaw ? '' : (['f', 'female', 'girl'].includes(genderRaw.toLowerCase()) ? 'Female' : (['m', 'male', 'boy'].includes(genderRaw.toLowerCase()) ? 'Male' : genderRaw));
+  const rawDob = getVal('dob', 'DOB', 'dateOfBirth', 'Date of Birth', 'Birth Date');
+  const dob = rawDob ? (parseIndianOrIsoDate(rawDob) || rawDob) : '';
   const rawAdmDate = getVal('admissionDate', 'Admission Date', 'Adm Date');
   const admissionDate = parseIndianOrIsoDate(rawAdmDate) || new Date().toISOString().split('T')[0];
   const satsNumber = getVal('satsNumber', 'sats', 'SATS', 'SATS Number', 'SATS No', 'SATS ID', 'sats_no');
@@ -159,8 +333,8 @@ function normalizeRowData(row) {
   const motherOccupation = getVal('motherOccupation', "Mother's Occupation", 'Mother Occupation');
   const guardianName = getVal('guardianName', 'Guardian Name', 'Primary Guardian');
   const guardianRelation = getVal('guardianRelation', 'Guardian Relation', 'Relationship');
-  const parentName = getVal('parentName', 'Parent Name', 'Guardian Name') || (fatherName || (name ? `${name}'s Parent` : 'Parent'));
-  const parentPhone = getVal('parentPhone', 'phone', 'contact', 'Mobile', 'Mobile No', 'Parent Mobile', 'Parent Phone', 'Contact No').replace(/\D/g, '') || '9876543210';
+  const parentName = getVal('parentName', 'Parent Name', 'Guardian Name') || ([fatherName, motherName, guardianName].filter(Boolean).join(' / '));
+  const parentPhone = getVal('parentPhone', 'phone', 'contact', 'Mobile', 'Mobile No', 'Parent Mobile', 'Parent Phone', 'Contact No').replace(/\D/g, '');
   const parentWhatsapp = getVal('parentWhatsapp', 'WhatsApp', 'Parent WhatsApp', 'whatsappNumber').replace(/\D/g, '') || '';
   const parentEmail = getVal('parentEmail', 'email', 'Email', 'Parent Email') || null;
   const emergencyContact = getVal('emergencyContact', 'Emergency Contact', 'Emergency Phone');
@@ -202,7 +376,7 @@ function normalizeRowData(row) {
     motherOccupation,
     guardianName,
     guardianRelation,
-    parentPhone: parentPhone.length >= 10 ? parentPhone.slice(-10) : parentPhone.padStart(10, '0'),
+    parentPhone: parentPhone.length >= 10 ? parentPhone.slice(-10) : parentPhone,
     parentWhatsapp: parentWhatsapp.length >= 10 ? parentWhatsapp.slice(-10) : parentWhatsapp,
     parentEmail,
     emergencyContact,
@@ -231,8 +405,10 @@ router.get('/bulk-template', protect, async (req, res) => {
       { "Section": "Section A", "Field / Rule": "Admission Number", "Requirement": "Required ★", "Format / Examples": "e.g. ADM-2026-001 (Must be unique. Leave blank to auto-generate)" },
       { "Section": "Section A", "Field / Rule": "SATS Number", "Requirement": "Optional ○", "Format / Examples": "9-digit Student Tracking Number (e.g. 102938475)" },
       { "Section": "Section A", "Field / Rule": "Student Name", "Requirement": "Required ★", "Format / Examples": "Full Name (e.g. Aarav Sharma)" },
-      { "Section": "Section A", "Field / Rule": "Class Standard", "Requirement": "Required ★", "Format / Examples": "e.g. 1st, 2nd, 5th, 10th, Nursery, LKG, UKG" },
-      { "Section": "Section A", "Field / Rule": "Section", "Requirement": "Required ★", "Format / Examples": "e.g. A, B, C (Defaults to A if blank)" },
+      { "Section": "Section A", "Field / Rule": "Class Standard", "Requirement": "Required ★", "Format / Examples": "e.g. 1st..10th, 11th Science, 12th Commerce, Nursery, LKG, UKG" },
+      { "Section": "Section A", "Field / Rule": "Stream (11th/12th)", "Requirement": "Optional ○", "Format / Examples": "For 11th & 12th: Science, Commerce, or Arts (leave blank for 1st-10th)" },
+      { "Section": "Section A", "Field / Rule": "Combination (PCMB/CEBA)", "Requirement": "Optional ○", "Format / Examples": "For 11th & 12th: PCMB, PCMC, CEBA, CSBA, SEBA, HEPS (used as Section/Batch)" },
+      { "Section": "Section A", "Field / Rule": "Section", "Requirement": "Optional ○", "Format / Examples": "e.g. A, B, C (Defaults to A if blank; for 11th/12th Combination is used)" },
       { "Section": "Section A", "Field / Rule": "Roll Number", "Requirement": "Optional ○", "Format / Examples": "Numeric or alphanumeric (Unique per class+section)" },
       { "Section": "Section A", "Field / Rule": "Gender", "Requirement": "Required ★", "Format / Examples": "Male, Female, or Other" },
       { "Section": "Section A", "Field / Rule": "Date of Birth", "Requirement": "Required ★", "Format / Examples": "DD/MM/YYYY or YYYY-MM-DD (e.g. 15/05/2012)" },
@@ -256,6 +432,8 @@ router.get('/bulk-template', protect, async (req, res) => {
         "SATS Number": "",
         "Student Name *": "",
         "Class Standard *": "",
+        "Stream (11th/12th)": "",
+        "Combination (PCMB/CEBA)": "",
         "Section *": "",
         "Roll Number": "",
         "Gender *": "",
@@ -286,6 +464,8 @@ router.get('/bulk-template', protect, async (req, res) => {
         "SATS Number": "109823412",
         "Student Name *": "Aarav Sharma",
         "Class Standard *": "10th",
+        "Stream (11th/12th)": "",
+        "Combination (PCMB/CEBA)": "",
         "Section *": "A",
         "Roll Number": "1",
         "Gender *": "Male",
@@ -312,6 +492,8 @@ router.get('/bulk-template', protect, async (req, res) => {
         "SATS Number": "109823413",
         "Student Name *": "Ananya Iyer",
         "Class Standard *": "10th",
+        "Stream (11th/12th)": "",
+        "Combination (PCMB/CEBA)": "",
         "Section *": "A",
         "Roll Number": "2",
         "Gender *": "Female",
@@ -337,11 +519,13 @@ router.get('/bulk-template', protect, async (req, res) => {
         "Admission Number *": "ADM-2026-003",
         "SATS Number": "109823414",
         "Student Name *": "Vihaan Patel",
-        "Class Standard *": "5th",
-        "Section *": "A",
+        "Class Standard *": "12th",
+        "Stream (11th/12th)": "Science",
+        "Combination (PCMB/CEBA)": "PCMB",
+        "Section *": "",
         "Roll Number": "1",
         "Gender *": "Male",
-        "Date of Birth * (DD/MM/YYYY)": "10/03/2015",
+        "Date of Birth * (DD/MM/YYYY)": "10/03/2009",
         "Academic Year": "2026-2027",
         "Father Name *": "Ketan Patel",
         "Mother Name *": "Bhavna Patel",
@@ -357,6 +541,34 @@ router.get('/bulk-template', protect, async (req, res) => {
         "PIN Code": "560066",
         "Previous School": "Delhi Public School",
         "Transport Required (Yes/No)": "Yes",
+        "Hostel Required (Yes/No)": "No"
+      },
+      {
+        "Admission Number *": "ADM-2026-004",
+        "SATS Number": "109823415",
+        "Student Name *": "Meera Nair",
+        "Class Standard *": "12th",
+        "Stream (11th/12th)": "Commerce",
+        "Combination (PCMB/CEBA)": "CEBA",
+        "Section *": "",
+        "Roll Number": "1",
+        "Gender *": "Female",
+        "Date of Birth * (DD/MM/YYYY)": "18/07/2009",
+        "Academic Year": "2026-2027",
+        "Father Name *": "Suresh Nair",
+        "Mother Name *": "Kavitha Nair",
+        "Parent Phone *": "9876543213",
+        "Parent WhatsApp": "9876543213",
+        "Parent Email": "suresh.nair@example.com",
+        "Blood Group": "O+",
+        "Category": "General",
+        "Emergency Contact": "9876543216",
+        "Full Address": "14 Residency Road",
+        "City": "Bengaluru",
+        "State": "Karnataka",
+        "PIN Code": "560025",
+        "Previous School": "Bishop Cotton Girls",
+        "Transport Required (Yes/No)": "No",
         "Hostel Required (Yes/No)": "No"
       }
     ];
@@ -481,7 +693,7 @@ router.post('/bulk-upload', protect, upload.single('file'), async (req, res) => 
 
       const rollNumber = parsed.rollNumber ? String(parsed.rollNumber).trim() : null;
       const phoneDigits = (parsed.parentPhone || '').replace(/\D/g, '');
-      const validPhone = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : '9876543210';
+      const validPhone = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : '';
       const whatsappDigits = (parsed.parentWhatsapp || '').replace(/\D/g, '');
       const validWhatsapp = whatsappDigits.length >= 10 ? whatsappDigits.slice(-10) : whatsappDigits;
 
@@ -492,8 +704,8 @@ router.post('/bulk-upload', protect, upload.single('file'), async (req, res) => 
         standard: finalStandard,
         section: finalSection,
         rollNumber,
-        gender: parsed.gender || 'Male',
-        dob: parsed.dob || '2010-01-01',
+        gender: parsed.gender || '',
+        dob: parsed.dob || '',
         bloodGroup: parsed.bloodGroup || '',
         category: parsed.category || 'General',
         religion: parsed.religion || '',
@@ -501,7 +713,7 @@ router.post('/bulk-upload', protect, upload.single('file'), async (req, res) => 
         nationality: parsed.nationality || 'Indian',
         academicYear: parsed.academicYear || '2026-2027',
         studentStatus: parsed.studentStatus || 'Active',
-        parentName: parsed.parentName || `${finalName}'s Guardian`,
+        parentName: parsed.parentName || '',
         fatherName: parsed.fatherName || '',
         fatherOccupation: parsed.fatherOccupation || '',
         motherName: parsed.motherName || '',
@@ -655,7 +867,28 @@ router.post('/bulk-upload', protect, upload.single('file'), async (req, res) => 
       })));
     }
 
-    // 5. Consolidated Auto-create missing classes and synchronize live student strength
+    // 5. Auto-provision Student/Parent login accounts for any unlinked students
+    const touchedStudents = [];
+    for (let i = 0; i < candidateIds.length; i += 1000) {
+      const chunkIds = candidateIds.slice(i, i + 1000);
+      const rowsFromDb = await prisma.student.findMany({
+        where: { studentId: { in: chunkIds } },
+        select: {
+          id: true,
+          userId: true,
+          studentId: true,
+          name: true,
+          email: true,
+          rollNumber: true,
+          standard: true,
+          section: true
+        }
+      });
+      touchedStudents.push(...rowsFromDb);
+    }
+    const generatedCredentials = await provisionStudentUserAccounts(touchedStudents);
+
+    // 6. Consolidated Auto-create missing classes and synchronize live student strength
     const classSummary = [];
     if (touchedClasses.size > 0) {
       const touchedList = Array.from(touchedClasses.values());
@@ -733,12 +966,15 @@ router.post('/bulk-upload', protect, upload.single('file'), async (req, res) => 
     return res.json({
       status: true,
       success: true,
-      message: `Bulk upload completed successfully in ${(durationMs / 1000).toFixed(2)}s. Added ${toCreate.length} new student(s), updated ${toUpdate.length} existing record(s).`,
+      message: `Bulk upload completed successfully in ${(durationMs / 1000).toFixed(2)}s. Added ${toCreate.length} new student(s), updated ${toUpdate.length} existing record(s), and created ${generatedCredentials.length} parent/student login account(s).`,
       summary: {
         totalProcessed: rows.length,
         created: toCreate.length,
         updated: toUpdate.length,
         failed: errors.length,
+        accountsCreated: generatedCredentials.length,
+        defaultPassword: DEFAULT_STUDENT_PASSWORD,
+        generatedCredentials,
         durationMs,
         errors: errors.slice(0, 50),
         classesAffected: classSummary
@@ -864,7 +1100,12 @@ router.get('/me', protect, async (req, res) => {
     let student = null;
     try {
       student = await prisma.student.findFirst({
-        where: { userId: req.user.id }
+        where: {
+          OR: [
+            { userId: req.user.id },
+            ...(req.user.email ? [{ email: { equals: req.user.email, mode: 'insensitive' } }, { parentEmail: { equals: req.user.email, mode: 'insensitive' } }] : [])
+          ]
+        }
       });
     } catch (_) {}
 
@@ -887,6 +1128,95 @@ router.get('/me', protect, async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ status: false, message: err.message });
+  }
+});
+
+// PUT /api/students/me - Allow logged-in student/parent to fill or update their own profile & contact details
+router.put('/me', protect, async (req, res) => {
+  try {
+    const student = await prisma.student.findFirst({
+      where: {
+        OR: [
+          { userId: req.user.id },
+          ...(req.user.email ? [{ email: { equals: req.user.email, mode: 'insensitive' } }, { parentEmail: { equals: req.user.email, mode: 'insensitive' } }] : [])
+        ]
+      }
+    });
+
+    if (!student) {
+      return res.status(404).json({ status: false, message: 'No linked student record found for this account' });
+    }
+
+    const p = req.body || {};
+    const updateData = {};
+
+    const cleanPhone = (val) => {
+      if (val === undefined) return undefined;
+      const digits = String(val || '').replace(/\D/g, '');
+      return digits.length >= 10 ? digits.slice(-10) : String(val || '').trim();
+    };
+
+    if (p.name !== undefined && String(p.name).trim()) updateData.name = String(p.name).trim();
+    if (p.dob !== undefined) updateData.dob = parseIndianOrIsoDate(p.dob) || String(p.dob || '').trim();
+    if (p.gender !== undefined) updateData.gender = String(p.gender || '').trim();
+    if (p.bloodGroup !== undefined) updateData.bloodGroup = String(p.bloodGroup || '').trim();
+    if (p.category !== undefined) updateData.category = String(p.category || '').trim();
+    if (p.religion !== undefined) updateData.religion = String(p.religion || '').trim();
+    if (p.motherTongue !== undefined) updateData.motherTongue = String(p.motherTongue || '').trim();
+    if (p.nationality !== undefined) updateData.nationality = String(p.nationality || '').trim();
+
+    if (p.fatherName !== undefined) updateData.fatherName = String(p.fatherName || '').trim();
+    if (p.fatherOccupation !== undefined) updateData.fatherOccupation = String(p.fatherOccupation || '').trim();
+    if (p.motherName !== undefined) updateData.motherName = String(p.motherName || '').trim();
+    if (p.motherOccupation !== undefined) updateData.motherOccupation = String(p.motherOccupation || '').trim();
+    if (p.guardianName !== undefined) updateData.guardianName = String(p.guardianName || '').trim();
+    if (p.guardianRelation !== undefined) updateData.guardianRelation = String(p.guardianRelation || '').trim();
+
+    if (p.parentName !== undefined) {
+      updateData.parentName = String(p.parentName || '').trim();
+    } else if (p.fatherName !== undefined || p.motherName !== undefined || p.guardianName !== undefined) {
+      const fName = updateData.fatherName !== undefined ? updateData.fatherName : student.fatherName;
+      const mName = updateData.motherName !== undefined ? updateData.motherName : student.motherName;
+      const gName = updateData.guardianName !== undefined ? updateData.guardianName : student.guardianName;
+      const combined = [fName, mName, gName].filter(Boolean).join(' / ');
+      if (combined) updateData.parentName = combined;
+    }
+
+    if (p.parentPhone !== undefined || p.phone !== undefined) {
+      const ph = cleanPhone(p.parentPhone !== undefined ? p.parentPhone : p.phone);
+      updateData.parentPhone = ph;
+      updateData.phone = ph;
+    }
+    if (p.parentWhatsapp !== undefined) updateData.parentWhatsapp = cleanPhone(p.parentWhatsapp);
+    if (p.parentEmail !== undefined) updateData.parentEmail = String(p.parentEmail || '').trim() || null;
+    if (p.emergencyContact !== undefined) updateData.emergencyContact = cleanPhone(p.emergencyContact);
+
+    if (p.address !== undefined) updateData.address = String(p.address || '').trim() || null;
+    if (p.city !== undefined) updateData.city = String(p.city || '').trim();
+    if (p.state !== undefined) updateData.state = String(p.state || '').trim();
+    if (p.pincode !== undefined) updateData.pincode = String(p.pincode || '').trim();
+    if (p.photoUrl !== undefined) updateData.photoUrl = p.photoUrl || null;
+
+    const updated = await prisma.student.update({
+      where: { id: student.id },
+      data: updateData
+    });
+
+    try {
+      cache.flush('student:');
+      cache.flush('master:');
+    } catch (_) {}
+
+    const item = formatStudentItem(updated);
+    return res.json({
+      status: true,
+      success: true,
+      message: 'Student & parent details saved and synced with school records.',
+      data: item,
+      student: item
+    });
+  } catch (err) {
+    return res.status(500).json({ status: false, message: err.message || 'Failed to update profile' });
   }
 });
 
@@ -1074,6 +1404,19 @@ router.post('/', protect, async (req, res) => {
       }
     });
 
+    // Auto-create login account for the newly admitted student/parent
+    let generatedCredentials = null;
+    try {
+      const creds = await provisionStudentUserAccounts([created]);
+      if (creds.length > 0) {
+        generatedCredentials = creds[0];
+        created.userId = (await prisma.student.findUnique({ where: { id: created.id }, select: { userId: true, email: true } }))?.userId || created.userId;
+        created.email = creds[0].loginEmail;
+      }
+    } catch (credErr) {
+      console.warn('Auto-provision student login skipped:', credErr.message);
+    }
+
     // Sync class strength and flush cache
     try {
       const enrolled = await prisma.student.count({
@@ -1091,9 +1434,12 @@ router.post('/', protect, async (req, res) => {
     res.status(201).json({
       status: true,
       success: true,
-      message: 'Student admitted successfully',
+      message: generatedCredentials
+        ? `Student admitted successfully. Login created: ${generatedCredentials.loginEmail}`
+        : 'Student admitted successfully',
       data: item,
-      student: item
+      student: item,
+      generatedCredentials
     });
   } catch (err) {
     res.status(500).json({ status: false, message: err.message });

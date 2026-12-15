@@ -685,7 +685,7 @@ router.get('/auth/settings', async (req, res) => {
     office_end_time: '16:00',
     grace_period_mins: 30,
     boardsList: ['CBSE', 'STATE', 'ICSE'],
-    standardsList: ['Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '12th'],
+    standardsList: ['Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '11th Science', '11th Commerce', '11th Arts', '12th', '12th Science', '12th Commerce', '12th Arts'],
     hours_per_subject: 1,
     period_duration_mins: 45,
     game_period_mins: 45,
@@ -693,15 +693,26 @@ router.get('/auth/settings', async (req, res) => {
     lunch_break_start: '12:00',
     small_break_mins: 15,
     small_break_start: '10:30',
-    academicYear: '2026-2027',
-  face_auth_enabled: true,
+    face_auth_enabled: true,
     location_auth_enabled: true
   };
 
   try {
     const settings = await prisma.schoolSettings.findFirst();
     if (settings) {
-      return res.json({ status: true, data: { ...defaultSettings, ...formatLegacyId(settings), ...(inMemorySettings || {}) } });
+      const formatted = formatLegacyId(settings);
+      const t = settings.timings && typeof settings.timings === 'object' ? settings.timings : {};
+      return res.json({
+        status: true,
+        data: {
+          ...defaultSettings,
+          ...formatted,
+          office_start_time: t.start || defaultSettings.office_start_time,
+          office_end_time: t.end || defaultSettings.office_end_time,
+          grace_period_mins: t.gracePeriod !== undefined ? Number(t.gracePeriod) : defaultSettings.grace_period_mins,
+          ...(inMemorySettings || {})
+        }
+      });
     }
   } catch (_) {}
 
@@ -718,28 +729,35 @@ router.post('/auth/settings', async (req, res) => {
       first = await prisma.schoolSettings.findFirst();
     } catch (_) {}
 
+    const prevTimings = first?.timings && typeof first.timings === 'object' ? first.timings : {};
     const dataToSave = {
-      schoolName: payload.schoolName || 'Qelvora School CRM',
+      schoolName: payload.schoolName || first?.schoolName || 'Qelvora School CRM',
       schoolLogo: payload.schoolLogo !== undefined ? payload.schoolLogo : (first?.schoolLogo || ''),
-      logoSubtext: payload.logoSubtext || 'Empowering Educational Excellence',
+      logoSubtext: payload.logoSubtext || first?.logoSubtext || 'Empowering Educational Excellence',
+      schoolType: payload.schoolType || first?.schoolType || 'Co-Educational',
       academicYear: payload.academicYear || first?.academicYear || '2026-2027',
-      board: payload.board || 'CBSE',
-      boardsList: payload.boardsList || ['CBSE', 'STATE', 'ICSE'],
-      standardsList: payload.standardsList || ['Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th'],
-      face_auth_enabled: payload.face_auth_enabled !== undefined ? Boolean(payload.face_auth_enabled) : true,
-      location_auth_enabled: payload.location_auth_enabled !== undefined ? Boolean(payload.location_auth_enabled) : true,
-      hours_per_day: Math.round(parseFloat(payload.hours_per_day) || 8),
-      hours_per_week: Math.round(parseFloat(payload.hours_per_week) || 40),
-      hours_per_month: Math.round(parseFloat(payload.hours_per_month) || 160),
-      hours_per_year: Math.round(parseFloat(payload.hours_per_year) || 1920),
-      weekly_off: payload.weekly_off || 'Sunday',
-      hours_per_subject: Math.round(parseFloat(payload.hours_per_subject) || 1),
-      period_duration_mins: parseInt(payload.period_duration_mins) || 45,
-      game_period_mins: parseInt(payload.game_period_mins) || 45,
-      lunch_break_mins: parseInt(payload.lunch_break_mins) || 45,
-      lunch_break_start: payload.lunch_break_start || '12:00',
-      small_break_mins: parseInt(payload.small_break_mins) || 15,
-      small_break_start: payload.small_break_start || '10:30'
+      board: payload.board || first?.board || 'CBSE',
+      boardsList: payload.boardsList || first?.boardsList || ['CBSE', 'STATE', 'ICSE'],
+      standardsList: payload.standardsList || first?.standardsList || ['Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '11th Science', '11th Commerce', '11th Arts', '12th', '12th Science', '12th Commerce', '12th Arts'],
+      timings: {
+        start: payload.office_start_time || payload.timings?.start || prevTimings.start || '08:30',
+        end: payload.office_end_time || payload.timings?.end || prevTimings.end || '16:00',
+        gracePeriod: parseInt(payload.grace_period_mins ?? payload.timings?.gracePeriod ?? prevTimings.gracePeriod ?? 30, 10)
+      },
+      face_auth_enabled: payload.face_auth_enabled !== undefined ? Boolean(payload.face_auth_enabled) : (first?.face_auth_enabled ?? true),
+      location_auth_enabled: payload.location_auth_enabled !== undefined ? Boolean(payload.location_auth_enabled) : (first?.location_auth_enabled ?? true),
+      hours_per_day: Math.round(parseFloat(payload.hours_per_day ?? first?.hours_per_day ?? 8)),
+      hours_per_week: Math.round(parseFloat(payload.hours_per_week ?? first?.hours_per_week ?? 40)),
+      hours_per_month: Math.round(parseFloat(payload.hours_per_month ?? first?.hours_per_month ?? 160)),
+      hours_per_year: Math.round(parseFloat(payload.hours_per_year ?? first?.hours_per_year ?? 1920)),
+      weekly_off: payload.weekly_off || first?.weekly_off || 'Sunday',
+      hours_per_subject: Math.round(parseFloat(payload.hours_per_subject ?? first?.hours_per_subject ?? 1)),
+      period_duration_mins: parseInt(payload.period_duration_mins ?? first?.period_duration_mins ?? 45, 10),
+      game_period_mins: parseInt(payload.game_period_mins ?? first?.game_period_mins ?? 45, 10),
+      lunch_break_mins: parseInt(payload.lunch_break_mins ?? first?.lunch_break_mins ?? 45, 10),
+      lunch_break_start: payload.lunch_break_start || first?.lunch_break_start || '12:00',
+      small_break_mins: parseInt(payload.small_break_mins ?? first?.small_break_mins ?? 15, 10),
+      small_break_start: payload.small_break_start || first?.small_break_start || '10:30'
     };
 
     if (first) {
@@ -753,7 +771,19 @@ router.post('/auth/settings', async (req, res) => {
       });
     }
 
-    res.json({ status: true, message: 'Settings updated successfully', data: { ...dataToSave, ...payload } });
+    try { cache.flush('school:'); } catch (_) {}
+
+    res.json({
+      status: true,
+      message: 'Settings updated successfully',
+      data: {
+        ...dataToSave,
+        ...payload,
+        office_start_time: dataToSave.timings.start,
+        office_end_time: dataToSave.timings.end,
+        grace_period_mins: dataToSave.timings.gracePeriod
+      }
+    });
   } catch (err) {
     console.error('Error saving school settings:', err.message);
     res.json({ status: true, message: 'Settings updated in memory', data: req.body });

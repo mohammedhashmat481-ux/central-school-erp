@@ -54,6 +54,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import toast from 'react-hot-toast';
 import Sidebar from '../components/ui/Sidebar';
 import studentAttendanceService from '../services/studentAttendanceService';
+import { getClasses } from '../services/authService';
 import { useAuth } from '../context/AuthContext';
 
 // Helper: Sound Synthesizer for Scanner Beep
@@ -105,6 +106,39 @@ export default function StudentAttendancePage() {
   // Classes Catalogue
   const [classList, setClassList] = useState([]);
   const [loadingClasses, setLoadingClasses] = useState(false);
+
+  useEffect(() => {
+    setLoadingClasses(true);
+    getClasses()
+      .then(res => {
+        const list = Array.isArray(res?.data) ? res.data : (Array.isArray(res?.classes) ? res.classes : []);
+        setClassList(list);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingClasses(false));
+  }, []);
+
+  const availableClasses = useMemo(() => {
+    const defaults = [
+      'Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th',
+      '11th', '11th Science', '11th Commerce', '11th Arts',
+      '12th', '12th Science', '12th Commerce', '12th Arts'
+    ];
+    const fromDb = (classList || []).map(c => String(c.standard || '').trim()).filter(Boolean);
+    return Array.from(new Set([...fromDb, ...defaults]));
+  }, [classList]);
+
+  const availableSectionsForClass = useMemo(() => {
+    const stdLower = String(selectedClass || '').trim().toLowerCase();
+    const fromDb = (classList || [])
+      .filter(c => String(c.standard || '').trim().toLowerCase() === stdLower && c.section)
+      .map(c => String(c.section).trim().toUpperCase());
+    let base = ['A', 'B', 'C', 'D'];
+    if (stdLower.includes('science')) base = ['PCMB', 'PCMC', 'PCME'];
+    else if (stdLower.includes('commerce')) base = ['CEBA', 'CSBA', 'SEBA', 'HEBA'];
+    else if (stdLower.includes('arts')) base = ['HEPS', 'HEPP'];
+    return Array.from(new Set([...fromDb, ...base]));
+  }, [classList, selectedClass]);
 
   // Settings State
   const [rules, setRules] = useState({
@@ -962,10 +996,15 @@ export default function StudentAttendancePage() {
               <div className="flex items-center gap-1 bg-[#F3F1EA] p-1 rounded-xl border border-[#E4E2DA] font-bold text-[#1F2937] shadow-xs">
                 <select
                   value={selectedClass}
-                  onChange={(e) => setSelectedClass(e.target.value)}
+                  onChange={(e) => {
+                    const nextStd = e.target.value;
+                    setSelectedClass(nextStd);
+                    const match = (classList || []).find(c => String(c.standard || '').trim().toLowerCase() === nextStd.toLowerCase());
+                    if (match?.section) setSelectedSection(String(match.section).toUpperCase());
+                  }}
                   className="bg-white px-2 py-0.5 outline-none cursor-pointer text-[#172B4D] font-bold hover:bg-[#DBEAFE] rounded"
                 >
-                  {['Nursery', 'LKG', 'UKG', '1st', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '12th'].map(c => (
+                  {availableClasses.map(c => (
                     <option key={c} value={c} className="bg-white text-[#172B4D]">Class {c}</option>
                   ))}
                 </select>
@@ -975,7 +1014,7 @@ export default function StudentAttendancePage() {
                   onChange={(e) => setSelectedSection(e.target.value)}
                   className="bg-white px-2 py-0.5 outline-none cursor-pointer text-[#172B4D] font-bold hover:bg-[#DBEAFE] rounded"
                 >
-                  {['A', 'B', 'C', 'D'].map(s => (
+                  {availableSectionsForClass.map(s => (
                     <option key={s} value={s} className="bg-white text-[#172B4D]">Sec {s}</option>
                   ))}
                 </select>

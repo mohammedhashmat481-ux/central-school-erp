@@ -91,7 +91,11 @@ const formatINR = (val) => {
 };
 
 // Available classes
-const DEFAULT_STANDARDS = ['Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '12th'];
+const DEFAULT_STANDARDS = [
+  'Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th',
+  '11th', '11th Science', '11th Commerce', '11th Arts',
+  '12th', '12th Science', '12th Commerce', '12th Arts'
+];
 const MONTHS_LIST = ['Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar'];
 
 const FeesManagementPage = () => {
@@ -126,6 +130,11 @@ const FeesManagementPage = () => {
   const [settings, setSettings] = useState(null);
   const [classesList, setClassesList] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
+
+  const liveStandards = useMemo(() => {
+    const fromDb = (classesList || []).map(c => String(c.standard || '').trim()).filter(Boolean);
+    return Array.from(new Set([...fromDb, ...DEFAULT_STANDARDS]));
+  }, [classesList]);
 
   // 1. Dashboard State
   const [dashboardData, setDashboardData] = useState(null);
@@ -2190,7 +2199,7 @@ const FeesManagementPage = () => {
                         }}
                         className="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-black text-slate-900 focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                       >
-                        {DEFAULT_STANDARDS.map(std => (
+                        {liveStandards.map(std => (
                           <option key={std} value={std}>Class {std}</option>
                         ))}
                       </select>
@@ -2466,7 +2475,7 @@ const FeesManagementPage = () => {
                         onChange={(e) => setAssignStd(e.target.value)}
                         className="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-black text-slate-900 cursor-pointer"
                       >
-                        {DEFAULT_STANDARDS.map(std => (
+                        {liveStandards.map(std => (
                           <option key={std} value={std}>Class {std}</option>
                         ))}
                       </select>
@@ -2610,7 +2619,7 @@ const FeesManagementPage = () => {
                         className="bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-black text-slate-900 focus:ring-2 focus:ring-indigo-500 cursor-pointer shadow-2xs"
                       >
                         <option value="">All Classes</option>
-                        {DEFAULT_STANDARDS.map(std => (
+                        {liveStandards.map(std => (
                           <option key={std} value={std}>Class {std}</option>
                         ))}
                       </select>
@@ -3079,7 +3088,7 @@ const FeesManagementPage = () => {
                         className="bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-black text-slate-900 focus:ring-2 focus:ring-indigo-500 cursor-pointer shadow-2xs"
                       >
                         <option value="">All Classes</option>
-                        {DEFAULT_STANDARDS.map(std => (
+                        {liveStandards.map(std => (
                           <option key={std} value={std}>Class {std}</option>
                         ))}
                       </select>
@@ -4417,7 +4426,7 @@ const FeesManagementPage = () => {
                         className="bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-black text-slate-900 focus:ring-2 focus:ring-indigo-500 cursor-pointer shadow-2xs"
                       >
                         <option value="">All Classes</option>
-                        {DEFAULT_STANDARDS.map(std => (
+                        {liveStandards.map(std => (
                           <option key={std} value={std}>Class {std}</option>
                         ))}
                       </select>
@@ -5613,7 +5622,7 @@ const FeesManagementPage = () => {
                   </p>
 
                   <div className="grid grid-cols-3 gap-2 max-h-48 overflow-y-auto p-1">
-                    {DEFAULT_STANDARDS.filter(s => s !== selectedStandard).map(std => {
+                    {liveStandards.filter(s => s !== selectedStandard).map(std => {
                       const isChecked = targetCopyClasses.includes(std);
                       return (
                         <label

@@ -1,5 +1,5 @@
 import { confirmModal } from '../context/ModalContext';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import toast from 'react-hot-toast';
@@ -43,7 +43,8 @@ import {
   Maximize2,
   Lock,
   AlertOctagon,
-  History
+  History,
+  Edit3
 } from 'lucide-react';
 import {
   getOnlineExamDashboardStats,
@@ -53,9 +54,11 @@ import {
   updateExam,
   duplicateExam,
   publishExam,
+  publishExamResults,
   archiveExam,
   deleteExam,
   randomizeExamPool,
+  attachQuestionsToExam,
   getQuestions,
   getQuestionBankMetadata,
   createQuestion,
@@ -74,7 +77,7 @@ import {
   getAttemptIntegrityLogs,
   updateExamSecuritySettings
 } from '../services/onlineExamService';
-import { getClasses } from '../services/authService';
+import { getClasses, getSubjects } from '../services/authService';
 
 const OnlineExamManagementPage = () => {
   const { user } = useAuth();
@@ -142,6 +145,7 @@ const OnlineExamManagementPage = () => {
   const [examQuestionPaperFile, setExamQuestionPaperFile] = useState(null);
   const [autoLinkBankQuestions, setAutoLinkBankQuestions] = useState(true);
   const [autoLinkQuestionCount, setAutoLinkQuestionCount] = useState(5);
+  const [publishExamImmediately, setPublishExamImmediately] = useState(true);
   const [isExamSaving, setIsExamSaving] = useState(false);
 
   // ─── Tab 2: Question Bank State ─────────────────────────────────────────
@@ -176,6 +180,13 @@ const OnlineExamManagementPage = () => {
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [importFile, setImportFile] = useState(null);
   const [importResult, setImportResult] = useState(null);
+
+  // Question Bank Selection & Exam Linking State
+  const [selectedQIds, setSelectedQIds] = useState([]);
+  const [targetAttachExamId, setTargetAttachExamId] = useState('');
+  const [isAttachingQuestions, setIsAttachingQuestions] = useState(false);
+  const [preselectedExamQuestionIds, setPreselectedExamQuestionIds] = useState([]);
+  const [schoolSubjects, setSchoolSubjects] = useState([]);
 
   // ─── Tab 3: Candidate Results & Analytics ──────────────────────────────
   const [selectedExamId, setSelectedExamId] = useState('');
@@ -220,6 +231,7 @@ const OnlineExamManagementPage = () => {
     } else if (activeTab === 'questions') {
       loadQuestions();
       loadQMetadata();
+      if (exams.length === 0) loadExams();
     } else if (activeTab === 'results') {
       loadExamsForAnalytics();
     } else if (activeTab === 'security') {
@@ -227,13 +239,66 @@ const OnlineExamManagementPage = () => {
     }
   }, [activeTab]);
 
+  // Auto-filter Question Bank immediately whenever Subject, Difficulty, or Search changes
+  useEffect(() => {
+    if (activeTab !== 'questions') return;
+    const timer = setTimeout(() => {
+      loadQuestions({ subject: qSubjectFilter, difficulty: qDiffFilter, search: qSearch });
+    }, qSearch ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [activeTab, qSubjectFilter, qDiffFilter, qSearch]);
+
   const loadClasses = async () => {
     try {
-      const res = await getClasses();
-      if (res?.classes) setClassesList(res.classes);
-      else if (Array.isArray(res)) setClassesList(res);
+      const [clsRes, subRes] = await Promise.allSettled([getClasses(), getSubjects()]);
+      if (clsRes.status === 'fulfilled') {
+        const res = clsRes.value;
+        const list = Array.isArray(res?.data)
+          ? res.data
+          : (Array.isArray(res?.classes) ? res.classes : (Array.isArray(res) ? res : []));
+        setClassesList(list);
+      }
+      if (subRes.status === 'fulfilled' && Array.isArray(subRes.value?.data)) {
+        setSchoolSubjects(subRes.value.data.map(s => s.name).filter(Boolean));
+      }
     } catch {}
   };
+
+  const availableStandards = useMemo(() => {
+    const baseDefaults = [
+      'Nursery', 'LKG', 'UKG',
+      '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th',
+      '11th', '11th Science', '11th Commerce', '11th Arts',
+      '12th', '12th Science', '12th Commerce', '12th Arts'
+    ];
+    const fromDb = (classesList || []).map(c => String(c.standard || '').trim()).filter(Boolean);
+    const seen = new Set();
+    const merged = [];
+    [...fromDb, ...baseDefaults].forEach(s => {
+      const key = s.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(s);
+      }
+    });
+    return merged;
+  }, [classesList]);
+
+  const availableSectionsForExamStandard = useMemo(() => {
+    const std = String(examForm.standard || '').trim();
+    if (!std || std.toLowerCase() === 'all') return [];
+    const stdLower = std.toLowerCase();
+    const fromDb = (classesList || [])
+      .filter(c => String(c.standard || '').trim().toLowerCase() === stdLower && c.section)
+      .map(c => String(c.section).trim().toUpperCase());
+
+    let streamDefaults = ['A', 'B', 'C'];
+    if (stdLower.includes('science')) streamDefaults = ['PCMB', 'PCMC', 'PCME', 'PCB', 'PCM'];
+    else if (stdLower.includes('commerce')) streamDefaults = ['CEBA', 'CSBA', 'SEBA', 'HEBA'];
+    else if (stdLower.includes('arts')) streamDefaults = ['HEPS', 'HEPP', 'HEGS'];
+
+    return Array.from(new Set([...fromDb, ...streamDefaults]));
+  }, [classesList, examForm.standard]);
 
   const loadDashboardStats = async () => {
     try {
@@ -423,6 +488,7 @@ const OnlineExamManagementPage = () => {
   const handleOpenAddExam = () => {
     setEditingExam(null);
     setExamQuestionPaperFile(null);
+    setPreselectedExamQuestionIds([]);
     setAutoLinkBankQuestions(true);
     setAutoLinkQuestionCount(5);
     const now = new Date();
@@ -564,9 +630,16 @@ const OnlineExamManagementPage = () => {
         enableLiveProctoring: Boolean(examForm.enableLiveProctoring)
       };
 
+      const finalStandard = examForm.standard || 'All';
+      const finalSection = finalStandard === 'All' ? 'All' : (examForm.section || 'All');
+      const finalAssignedClasses = [{ standard: finalStandard, section: finalSection }];
+
       if (editingExam) {
         await updateExam(editingExam.id, {
           ...examForm,
+          standard: finalStandard,
+          section: finalSection,
+          assignedClasses: finalAssignedClasses,
           securitySettings
         });
         toast.success('Exam configuration updated');
@@ -630,7 +703,12 @@ const OnlineExamManagementPage = () => {
           }
         }
 
-        // 2. Fallback: auto-link active questions from Question Bank for this subject
+        // 2. Use pre-selected questions from Question Bank if user started exam from Question Bank
+        if (questionIdsToLink.length === 0 && preselectedExamQuestionIds.length > 0) {
+          questionIdsToLink = [...preselectedExamQuestionIds];
+        }
+
+        // 3. Fallback: auto-link active questions from Question Bank for this subject
         if (questionIdsToLink.length === 0 && autoLinkBankQuestions) {
           try {
             const bankRes = await getQuestions({
@@ -648,6 +726,9 @@ const OnlineExamManagementPage = () => {
 
         const payload = {
           ...examForm,
+          standard: finalStandard,
+          section: finalSection,
+          assignedClasses: finalAssignedClasses,
           securitySettings,
           questionPaperUrl: paperUrl,
           questionPaperName: paperName,
@@ -655,15 +736,31 @@ const OnlineExamManagementPage = () => {
           questionIds: questionIdsToLink
         };
 
-        await createExam(payload);
-        toast.success(
-          questionIdsToLink.length > 0
-            ? `New Exam created with ${questionIdsToLink.length} questions ready!`
-            : 'New Exam created successfully'
-        );
+        const createRes = await createExam(payload);
+        const createdExamId = createRes?.data?.id;
+        if (publishExamImmediately && createdExamId) {
+          try {
+            await publishExam(createdExamId);
+            toast.success(
+              questionIdsToLink.length > 0
+                ? `Exam created & published with ${questionIdsToLink.length} questions — students can attend now!`
+                : 'Exam created & published — students can view & attend now!'
+            );
+          } catch (pubErr) {
+            toast.success('Exam created as Draft (attach questions or a question paper before publishing).');
+          }
+        } else {
+          toast.success(
+            questionIdsToLink.length > 0
+              ? `New Exam created with ${questionIdsToLink.length} questions ready!`
+              : 'New Exam created successfully'
+          );
+        }
       }
       setIsExamModalOpen(false);
       setExamQuestionPaperFile(null);
+      if (preselectedExamQuestionIds.length > 0) setSelectedQIds([]);
+      setPreselectedExamQuestionIds([]);
       loadExams();
     } catch (err) {
       toast.error(err.response?.data?.message || err.message);
@@ -673,7 +770,7 @@ const OnlineExamManagementPage = () => {
   };
 
   const handlePublishExam = async (examId) => {
-    if (await confirmModal({ title: 'Publish Examination', subtitle: 'Lock Snapshot & Open Window', message: 'Are you sure you want to publish this examination? The question snapshot will be locked and eligible students will be able to attempt within the scheduled window.', type: 'info', confirmText: 'Publish Exam' })) {
+    if (!(await confirmModal({ title: 'Publish Examination', subtitle: 'Lock Snapshot & Open Window', message: 'Are you sure you want to publish this examination? The question snapshot will be locked and eligible students will be able to attempt within the scheduled window.', type: 'info', confirmText: 'Publish Exam' }))) {
       return;
     }
     try {
@@ -682,6 +779,28 @@ const OnlineExamManagementPage = () => {
       loadExams();
     } catch (err) {
       toast.error(err.response?.data?.message || err.message);
+    }
+  };
+
+  const handlePublishExamResults = async (examId) => {
+    if (!(await confirmModal({
+      title: 'Publish Report Cards to Student Portal',
+      subtitle: 'Release Scores & Notify Students',
+      message: 'Students who completed this exam will immediately see their Report Card in the Student Portal and receive a notification. Continue?',
+      type: 'info',
+      confirmText: 'Publish Report Cards'
+    }))) {
+      return;
+    }
+    try {
+      const res = await publishExamResults(examId);
+      toast.success(res?.message || 'Report cards published to Student Portal!');
+      loadExams();
+      if (selectedExamId === examId) {
+        fetchExamAnalytics(examId);
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to publish report cards');
     }
   };
 
@@ -737,15 +856,15 @@ const OnlineExamManagementPage = () => {
     } catch {}
   };
 
-  const loadQuestions = async () => {
+  const loadQuestions = async (overrides = {}) => {
     setIsLoading(true);
     try {
       const res = await getQuestions({
         page: qPagination.page,
         limit: qPagination.limit,
-        search: qSearch,
-        subject: qSubjectFilter,
-        difficulty: qDiffFilter
+        search: overrides.search !== undefined ? overrides.search : qSearch,
+        subject: overrides.subject !== undefined ? overrides.subject : qSubjectFilter,
+        difficulty: overrides.difficulty !== undefined ? overrides.difficulty : qDiffFilter
       });
       if (res?.data) {
         setQuestions(res.data);
@@ -756,6 +875,86 @@ const OnlineExamManagementPage = () => {
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const toggleSelectQuestion = (qId) => {
+    setSelectedQIds(prev => prev.includes(qId) ? prev.filter(id => id !== qId) : [...prev, qId]);
+  };
+
+  const handleToggleSelectAllQuestions = () => {
+    const visibleIds = questions.map(q => q.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every(id => selectedQIds.includes(id));
+    if (allSelected) {
+      setSelectedQIds(prev => prev.filter(id => !visibleIds.includes(id)));
+    } else {
+      setSelectedQIds(prev => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
+
+  const handleAttachSelectedToExam = async () => {
+    if (!targetAttachExamId) {
+      toast.error('Please select an exam first');
+      return;
+    }
+    if (selectedQIds.length === 0) {
+      toast.error('Please tick at least one question');
+      return;
+    }
+    setIsAttachingQuestions(true);
+    try {
+      const res = await attachQuestionsToExam(targetAttachExamId, selectedQIds);
+      toast.success(res?.message || 'Questions added to exam!');
+      setSelectedQIds([]);
+      loadExams();
+    } catch (err) {
+      toast.error(err.response?.data?.message || err.message || 'Failed to add questions to exam');
+    } finally {
+      setIsAttachingQuestions(false);
+    }
+  };
+
+  const handleCreateExamFromSelected = () => {
+    if (selectedQIds.length === 0) {
+      toast.error('Please tick at least one question');
+      return;
+    }
+    const firstQ = questions.find(q => selectedQIds.includes(q.id));
+    const totalSelectedMarks = questions
+      .filter(q => selectedQIds.includes(q.id))
+      .reduce((acc, q) => acc + (Number(q.marks) || 1), 0);
+    const now = new Date();
+    const defaultEnd = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    setEditingExam(null);
+    setExamQuestionPaperFile(null);
+    setAutoLinkBankQuestions(false);
+    setPreselectedExamQuestionIds([...selectedQIds]);
+    setExamForm({
+      title: `${firstQ?.subject || 'Subject'} Online Assessment`,
+      examCode: '',
+      subject: firstQ?.subject || (qSubjectFilter !== 'ALL' ? qSubjectFilter : 'Science'),
+      standard: availableStandards[0] || '10th',
+      section: 'All',
+      durationMinutes: Math.max(15, selectedQIds.length * 2),
+      totalMarks: totalSelectedMarks || selectedQIds.length * 2,
+      passingMarks: Math.max(1, Math.round((totalSelectedMarks || selectedQIds.length * 2) * 0.4)),
+      negativeMarking: false,
+      negativeMarkValue: 0.25,
+      allowPartialCredit: false,
+      maxAttempts: 1,
+      shuffleQuestions: true,
+      shuffleOptions: true,
+      navigationMode: 'FREE',
+      layoutMode: 'PAGINATED',
+      resultReleaseMode: 'IMMEDIATE',
+      answerKeyReleaseMode: 'WITH_RESULTS',
+      enableIntegrityShield: true,
+      startDateTime: now.toISOString().slice(0, 16),
+      endDateTime: defaultEnd.toISOString().slice(0, 16),
+      description: '',
+      instructions: '1. Read all questions carefully.\n2. Do not switch tabs during the examination.',
+      assignedClasses: [{ standard: availableStandards[0] || '10th', section: 'All' }]
+    });
+    setIsExamModalOpen(true);
   };
 
   const handleOpenAddQ = () => {
@@ -1198,7 +1397,7 @@ const OnlineExamManagementPage = () => {
                   className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none"
                 >
                   <option value="ALL">All Classes</option>
-                  {['6th', '7th', '8th', '9th', '10th', '11th', '12th'].map(s => (
+                  {availableStandards.map(s => (
                     <option key={s} value={s}>Class {s}</option>
                   ))}
                 </select>
@@ -1313,6 +1512,25 @@ const OnlineExamManagementPage = () => {
                                     </button>
                                   </>
                                 )}
+                                {exam.status !== 'DRAFT' && exam.status !== 'ARCHIVED' && exam.resultReleaseMode === 'MANUAL' && (
+                                  <button
+                                    onClick={() => handlePublishExamResults(exam.id)}
+                                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                                    title="Publish Report Cards to Student Portal"
+                                  >
+                                    <Award className="w-3 h-3" />
+                                    <span>Publish Results</span>
+                                  </button>
+                                )}
+                                {exam.status !== 'DRAFT' && exam.resultReleaseMode !== 'MANUAL' && (
+                                  <span
+                                    className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-bold text-[10px] border border-emerald-200 hidden xl:inline-flex items-center gap-1"
+                                    title="Report cards are visible in Student Portal"
+                                  >
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    <span>Results Live</span>
+                                  </span>
+                                )}
                                 <button
                                   onClick={() => handleDuplicateExam(exam.id)}
                                   className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
@@ -1356,9 +1574,57 @@ const OnlineExamManagementPage = () => {
         {/* ═══════════════════════════════════════════════════════════════════ */}
         {activeTab === 'questions' && (
           <div className="space-y-4 animate-fadeIn">
+            {/* Plain-English Question Bank Guide & Subject Quick-Filter Bar */}
+            <div className="bg-gradient-to-r from-indigo-50 via-blue-50/70 to-white p-4 rounded-2xl border border-indigo-200/80 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-black text-indigo-950 flex items-center gap-2">
+                    <BookOpen className="w-4 h-4 text-indigo-700" />
+                    <span>Reusable Question Bank</span>
+                    <span className="px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-indigo-700 text-[11px] font-extrabold">
+                      {qPagination?.total ?? questions.length} Questions
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Every question you create (+ Add Question) or import (Excel/CSV) appears right here. Tick questions below to add them directly to any Online Exam or create a new Exam.
+                  </p>
+                </div>
+              </div>
+
+              {/* Quick Subject Chips */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mr-1">Subjects:</span>
+                <button
+                  type="button"
+                  onClick={() => setQSubjectFilter('ALL')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                    qSubjectFilter === 'ALL'
+                      ? 'bg-indigo-900 text-white border-indigo-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  All Subjects
+                </button>
+                {Array.from(new Set([...(qMetadata.subjects || []), ...schoolSubjects])).map(sub => (
+                  <button
+                    key={sub}
+                    type="button"
+                    onClick={() => setQSubjectFilter(sub)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                      qSubjectFilter === sub
+                        ? 'bg-indigo-900 text-white border-indigo-900'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {sub}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Filter & Action Bar */}
             <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-2xs flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[280px]">
+              <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[280px]">
                 <div className="relative flex-1 min-w-[200px] max-w-sm">
                   <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
@@ -1366,32 +1632,51 @@ const OnlineExamManagementPage = () => {
                     value={qSearch}
                     onChange={(e) => setQSearch(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && loadQuestions()}
-                    placeholder="Search questions by text or topic..."
+                    placeholder="Search question text, chapter, or topic..."
                     className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:outline-none"
                   />
                 </div>
-                <select
-                  value={qSubjectFilter}
-                  onChange={(e) => setQSubjectFilter(e.target.value)}
-                  className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none"
-                >
-                  <option value="ALL">All Subjects</option>
-                  {qMetadata.subjects?.map(s => (
-                    <option key={s} value={s}>{s}</option>
-                  ))}
-                </select>
-                <select
-                  value={qDiffFilter}
-                  onChange={(e) => setQDiffFilter(e.target.value)}
-                  className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none"
-                >
-                  <option value="ALL">All Difficulties</option>
-                  <option value="EASY">Easy</option>
-                  <option value="MEDIUM">Medium</option>
-                  <option value="HARD">Hard</option>
-                </select>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-bold text-slate-500">Subject:</span>
+                  <select
+                    value={qSubjectFilter}
+                    onChange={(e) => setQSubjectFilter(e.target.value)}
+                    className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none"
+                  >
+                    <option value="ALL">All Subjects</option>
+                    {Array.from(new Set([...(qMetadata.subjects || []), ...schoolSubjects])).map(s => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-bold text-slate-500">Difficulty:</span>
+                  <select
+                    value={qDiffFilter}
+                    onChange={(e) => setQDiffFilter(e.target.value)}
+                    className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none"
+                  >
+                    <option value="ALL">All Levels</option>
+                    <option value="EASY">Easy</option>
+                    <option value="MEDIUM">Medium</option>
+                    <option value="HARD">Hard</option>
+                  </select>
+                </div>
+                {(qSubjectFilter !== 'ALL' || qDiffFilter !== 'ALL' || qSearch) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQSearch('');
+                      setQSubjectFilter('ALL');
+                      setQDiffFilter('ALL');
+                    }}
+                    className="px-2.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
                 <button
-                  onClick={loadQuestions}
+                  onClick={() => loadQuestions()}
                   className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
@@ -1399,7 +1684,7 @@ const OnlineExamManagementPage = () => {
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <a
                   href={exportQuestionsUrl({ subject: qSubjectFilter, difficulty: qDiffFilter })}
                   download
@@ -1429,6 +1714,72 @@ const OnlineExamManagementPage = () => {
               </div>
             </div>
 
+            {/* Selection & Assign-to-Exam Action Bar */}
+            {questions.length > 0 && (
+              <div className={`p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-3 transition-all ${
+                selectedQIds.length > 0
+                  ? 'bg-indigo-900 text-white border-indigo-950 shadow-md'
+                  : 'bg-white text-slate-700 border-slate-200/90'
+              }`}>
+                <div className="flex items-center gap-3">
+                  <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={questions.length > 0 && questions.every(q => selectedQIds.includes(q.id))}
+                      onChange={handleToggleSelectAllQuestions}
+                      className="w-4 h-4 rounded accent-amber-400 cursor-pointer"
+                    />
+                    <span>
+                      {selectedQIds.length > 0
+                        ? `${selectedQIds.length} Question(s) Selected`
+                        : `Select Questions (${questions.length} shown) to Add to an Exam`}
+                    </span>
+                  </label>
+                  {selectedQIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedQIds([])}
+                      className="text-[11px] font-bold underline text-indigo-200 hover:text-white cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {selectedQIds.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={targetAttachExamId}
+                      onChange={(e) => setTargetAttachExamId(e.target.value)}
+                      className="px-3 py-1.5 bg-white text-slate-900 rounded-xl text-xs font-bold border border-indigo-300 focus:outline-none max-w-[240px]"
+                    >
+                      <option value="">-- Pick Existing Exam --</option>
+                      {exams.filter(ex => ex.status !== 'ARCHIVED').map(ex => (
+                        <option key={ex.id} value={ex.id}>
+                          {ex.title} ({ex.standard}{ex.section && ex.section !== 'All' ? `-${ex.section}` : ''})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!targetAttachExamId || isAttachingQuestions}
+                      onClick={handleAttachSelectedToExam}
+                      className="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-black cursor-pointer disabled:opacity-50"
+                    >
+                      {isAttachingQuestions ? 'Adding...' : 'Add to Selected Exam'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCreateExamFromSelected}
+                      className="px-3.5 py-1.5 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl text-xs font-black cursor-pointer"
+                    >
+                      + Create New Exam ({selectedQIds.length})
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Questions List */}
             <div className="space-y-3">
               {questions.length === 0 ? (
@@ -1445,52 +1796,67 @@ const OnlineExamManagementPage = () => {
                     HARD: 'bg-rose-50 text-rose-700 border-rose-200'
                   }[q.difficulty] || 'bg-slate-100 text-slate-700 border-slate-200';
 
+                  const isChecked = selectedQIds.includes(q.id);
                   return (
-                    <div key={q.id} className="bg-white p-4.5 rounded-2xl border border-slate-200/90 shadow-2xs space-y-3 hover:border-indigo-300 transition-all">
+                    <div key={q.id} className={`bg-white p-4.5 rounded-2xl border shadow-2xs space-y-3 transition-all ${
+                      isChecked ? 'border-indigo-600 ring-2 ring-indigo-500/20' : 'border-slate-200/90 hover:border-indigo-300'
+                    }`}>
                       <div className="flex items-start justify-between gap-4">
-                        <div className="space-y-1.5 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-bold text-[10px] border border-indigo-200">
-                              {q.subject}
-                            </span>
-                            {q.chapter && (
-                              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold text-[10px]">
-                                {q.chapter}
+                        <div className="flex items-start gap-3 flex-1 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleSelectQuestion(q.id)}
+                            className="mt-1 w-4 h-4 rounded accent-indigo-900 cursor-pointer shrink-0"
+                            title="Select question to add to an exam"
+                          />
+                          <div className="space-y-1.5 flex-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-bold text-[10px] border border-indigo-200">
+                                {q.subject}
                               </span>
-                            )}
-                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border uppercase tracking-wider ${diffColor}`}>
-                              {q.difficulty}
-                            </span>
-                            <span className="text-[10px] text-slate-400 font-semibold">
-                              Marks: +{q.marks} / -{q.negativeMarks}
-                            </span>
+                              {q.chapter && (
+                                <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold text-[10px]">
+                                  {q.chapter}
+                                </span>
+                              )}
+                              <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border uppercase tracking-wider ${diffColor}`}>
+                                {q.difficulty}
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-semibold">
+                                Marks: +{q.marks} / -{q.negativeMarks}
+                              </span>
+                            </div>
+                            <p className="font-bold text-sm text-slate-900 leading-snug">
+                              {idx + 1}. {q.questionText}
+                            </p>
                           </div>
-                          <p className="font-bold text-sm text-slate-900 leading-snug">
-                            {idx + 1}. {q.questionText}
-                          </p>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             onClick={() => handleOpenEditQ(q)}
-                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                             title="Edit question"
                           >
-                            <Sliders className="w-3.5 h-3.5" />
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Edit</span>
                           </button>
                           <button
                             onClick={() => handleDuplicateQ(q.id)}
-                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                             title="Duplicate question"
                           >
                             <Copy className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Copy</span>
                           </button>
                           <button
                             onClick={() => handleDeleteQ(q.id)}
-                            className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                             title="Delete / Archive"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Delete</span>
                           </button>
                         </div>
                       </div>
@@ -1571,14 +1937,35 @@ const OnlineExamManagementPage = () => {
               </div>
 
               {selectedExamId && (
-                <a
-                  href={exportExamResultsUrl(selectedExamId, 'xlsx')}
-                  download
-                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download Rank List (.xlsx)</span>
-                </a>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(() => {
+                    const selectedExamObj = exams.find(ex => ex.id === selectedExamId);
+                    if (!selectedExamObj) return null;
+                    return selectedExamObj.resultReleaseMode === 'MANUAL' ? (
+                      <button
+                        type="button"
+                        onClick={() => handlePublishExamResults(selectedExamId)}
+                        className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      >
+                        <Award className="w-4 h-4" />
+                        <span>Publish Report Cards to Student Portal</span>
+                      </button>
+                    ) : (
+                      <span className="px-3 py-2 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                        <span>Report Cards Published</span>
+                      </span>
+                    );
+                  })()}
+                  <a
+                    href={exportExamResultsUrl(selectedExamId, 'xlsx')}
+                    download
+                    className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download Rank List (.xlsx)</span>
+                  </a>
+                </div>
               )}
             </div>
 
@@ -2331,7 +2718,7 @@ const OnlineExamManagementPage = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="space-y-1">
                   <label className="font-bold text-slate-700">Subject *</label>
                   <input
@@ -2343,14 +2730,44 @@ const OnlineExamManagementPage = () => {
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700">Target Standard *</label>
+                  <label className="font-bold text-slate-700">Target Class / Stream *</label>
                   <select
                     value={examForm.standard}
-                    onChange={(e) => setExamForm({ ...examForm, standard: e.target.value })}
+                    onChange={(e) => {
+                      const nextStd = e.target.value;
+                      setExamForm({
+                        ...examForm,
+                        standard: nextStd,
+                        section: 'All',
+                        assignedClasses: [{ standard: nextStd, section: 'All' }]
+                      });
+                    }}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold focus:outline-none"
                   >
-                    {['6th', '7th', '8th', '9th', '10th', '11th', '12th', 'All'].map(s => (
+                    {availableStandards.map(s => (
                       <option key={s} value={s}>{s}</option>
+                    ))}
+                    <option value="All">All Classes</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="font-bold text-slate-700">Section / Combination</label>
+                  <select
+                    disabled={examForm.standard === 'All'}
+                    value={examForm.standard === 'All' ? 'All' : (examForm.section || 'All')}
+                    onChange={(e) => {
+                      const nextSec = e.target.value;
+                      setExamForm({
+                        ...examForm,
+                        section: nextSec,
+                        assignedClasses: [{ standard: examForm.standard, section: nextSec }]
+                      });
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold focus:outline-none disabled:opacity-50"
+                  >
+                    <option value="All">All Sections / Combinations</option>
+                    {availableSectionsForExamStandard.map(sec => (
+                      <option key={sec} value={sec}>{sec}</option>
                     ))}
                   </select>
                 </div>
@@ -2588,6 +3005,18 @@ const OnlineExamManagementPage = () => {
                   {/* Auto-link from Question Bank fallback */}
                   {!examQuestionPaperFile && (
                     <div className="pt-2 border-t border-indigo-100/70 space-y-1.5">
+                      {preselectedExamQuestionIds.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold text-xs flex items-center justify-between gap-2">
+                          <span>✓ {preselectedExamQuestionIds.length} Question(s) selected from Question Bank will be attached to this exam.</span>
+                          <button
+                            type="button"
+                            onClick={() => setPreselectedExamQuestionIds([])}
+                            className="text-[11px] underline text-emerald-700 cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      )}
                       <div className="flex items-center justify-between text-[11px]">
                         <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800">
                           <input
@@ -2621,6 +3050,36 @@ const OnlineExamManagementPage = () => {
                   )}
                 </div>
               )}
+
+              {/* Report Card & Exam Publishing Settings */}
+              <div className="p-3.5 rounded-2xl bg-emerald-50/60 border border-emerald-200/80 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold text-slate-900 text-xs block">Report Card Release Control</span>
+                    <span className="text-[10px] text-slate-500">Choose whether students receive their Report Card right after submitting or after Admin clicks Publish.</span>
+                  </div>
+                  <select
+                    value={examForm.resultReleaseMode || 'IMMEDIATE'}
+                    onChange={(e) => setExamForm({ ...examForm, resultReleaseMode: e.target.value })}
+                    className="px-2.5 py-1.5 bg-white border border-emerald-200 rounded-lg text-xs font-bold text-slate-800 focus:outline-none"
+                  >
+                    <option value="IMMEDIATE">Immediate (Right After Submission)</option>
+                    <option value="MANUAL">Hold Until Admin Clicks Publish</option>
+                  </select>
+                </div>
+
+                {!editingExam && (
+                  <label className="flex items-center gap-2 pt-2 border-t border-emerald-200/60 cursor-pointer font-bold text-xs text-emerald-950">
+                    <input
+                      type="checkbox"
+                      checked={publishExamImmediately}
+                      onChange={(e) => setPublishExamImmediately(e.target.checked)}
+                      className="rounded text-emerald-600"
+                    />
+                    <span>Publish Exam Immediately (students can see &amp; attend right away)</span>
+                  </label>
+                )}
+              </div>
 
               <div className="space-y-1">
                 <label className="font-bold text-slate-700">Instructions for Candidates</label>
@@ -2686,10 +3145,17 @@ const OnlineExamManagementPage = () => {
                   <input
                     type="text"
                     required
+                    list="qbank-subjects-list"
                     value={qForm.subject}
                     onChange={(e) => setQForm({ ...qForm, subject: e.target.value })}
+                    placeholder="Select or type subject..."
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium focus:outline-none"
                   />
+                  <datalist id="qbank-subjects-list">
+                    {Array.from(new Set([...(qMetadata.subjects || []), ...schoolSubjects, 'Mathematics', 'Science', 'Physics', 'Chemistry', 'Biology', 'Computer Science', 'English', 'Social Science'])).map(sub => (
+                      <option key={sub} value={sub} />
+                    ))}
+                  </datalist>
                 </div>
                 <div className="space-y-1">
                   <label className="font-bold text-slate-700">Chapter</label>

@@ -149,6 +149,9 @@ router.post('/login', async (req, res) => {
       });
       if (user && user.password_hash) {
         isMatch = await bcrypt.compare(password, user.password_hash);
+        if (!isMatch && !DEMO_USERS[cleanEmail]) {
+          return res.status(401).json({ status: false, message: 'Invalid email or password' });
+        }
       }
     } catch (dbErr) {
       console.warn("⚠️ PostgreSQL connection offline — using demo authentication fallback.");
@@ -453,6 +456,47 @@ async function getEnrichedUserProfile(user) {
 
   return base;
 }
+
+// POST /api/auth/change-password
+router.post('/change-password', protect, async (req, res) => {
+  try {
+    const oldPassword = req.body.old_password || req.body.currentPassword || req.body.oldPassword;
+    const newPassword = req.body.new_password || req.body.newPassword;
+
+    if (!oldPassword || !newPassword) {
+      return res.status(400).json({ status: false, message: 'Current password and new password are required' });
+    }
+    if (String(newPassword).length < 6) {
+      return res.status(400).json({ status: false, message: 'New password must be at least 6 characters long' });
+    }
+
+    const dbUser = await prisma.user.findUnique({
+      where: { id: req.user.id }
+    });
+    if (!dbUser || !dbUser.password_hash) {
+      return res.status(404).json({ status: false, message: 'User account not found in database' });
+    }
+
+    const isMatch = await bcrypt.compare(String(oldPassword), dbUser.password_hash);
+    if (!isMatch) {
+      return res.status(400).json({ status: false, message: 'Current password is incorrect' });
+    }
+
+    const hashedPassword = await bcrypt.hash(String(newPassword), 10);
+    await prisma.user.update({
+      where: { id: dbUser.id },
+      data: { password_hash: hashedPassword }
+    });
+
+    return res.json({
+      status: true,
+      success: true,
+      message: 'Password updated successfully'
+    });
+  } catch (err) {
+    return res.status(500).json({ status: false, message: err.message || 'Failed to update password' });
+  }
+});
 
 // GET /api/auth/profile & /api/auth/me
 router.get('/profile', protect, async (req, res) => {

@@ -6,99 +6,51 @@ A unified, self-contained educational portal featuring secure Face Recognition A
 
 ## Architecture Overview
 
-This repository integrates two powerful systems into a single codebase:
-1. **Main Portal**:
-   - **Frontend**: React (Vite) running on port `3000`.
-   - **Backend**: Node.js running on port `8000`, connected to MongoDB.
-2. **Qelvora AI Assistant** (located in the `vidya-ai/` subdirectory):
-   - **Frontend**: React (Craco) running on port `3001` (rendered inside an iframe in the main portal).
-   - **Backend**: Python (FastAPI/Uvicorn) running on port `8081` (calls the Gemini API).
+Unified npm workspaces monorepo (`apps/web`, `services/gateway`, and embedded PostgreSQL via Prisma):
+1. **Frontend (`apps/web`)**: React (Vite) running on port `3600` (proxies `/api` and `/uploads` to Gateway).
+2. **Gateway API (`services/gateway`)**: Node.js + Express + Socket.io + Prisma ORM running on port `8010`.
+3. **Database**: PostgreSQL (built-in embedded Postgres on port `5435` via `npm run dev:db`, or external PostgreSQL URL in `services/gateway/.env`).
 
 ---
 
-## Features
+## Deploying to Another School from Git
 
-- **Dual-Factor Authentication** — Secure password + real-time face verification with liveness checking.
-- **Teacher Section** — Dedicated side menu and top navigation links for:
-  - **Question Paper** (powered by Qelvora AI).
-  - **Summary** (generates rich textbook-style summaries using Gemini, with copy-to-clipboard and PDF print actions).
-- **Auto-Startup Orchestrator** - Node.js backend automatically detects and spawns Qelvora AI services on startup.
-- **Self-Healing DB Connection** — Backend gracefully handles database unavailability (e.g. if MongoDB IP is not whitelisted yet), allowing local trial runs.
-
----
-
-## Getting Started & Setup
-
-Follow these simple steps to set up and run the entire project on any laptop.
+Follow these steps whenever you clone this repository for a new school — all ERP, Teacher, Parent/Student, Attendance, Fees, Timetable, Notice, and Online Exam features work identically out of the box:
 
 ### Prerequisites
-- **Node.js** (v18+)
-- **Python** (v3.10+)
-- **MongoDB** (local server running, or a MongoDB Atlas cloud database connection)
-- **Webcam** (for Face Recognition login/registration)
+- **Node.js** (v18+ or v20+)
+- **npm** (workspaces enabled)
 
----
-
-### Step 1: Install Dependencies
-Run the following commands in the root directory of the project:
-
+### Step 1: Clone & Install Dependencies
 ```bash
-# 1. Install root orchestrator dependencies
+git clone https://github.com/mohammedhashmat481-ux/qelvora-school-erp.git
+cd qelvora-school-erp
 npm install
-
-# 2. Automatically install all dependencies for the Node backend, React portal, and Qelvora AI frontend
-npm run install:all
 ```
 
----
+### Step 2: Configure Environment Files
+1. Copy `services/gateway/.env.example` to `services/gateway/.env` and customize `JWT_SECRET` (and optional `GEMINI_API_KEY` / `GROQ_API_KEY` for AI features).
+2. Copy `apps/web/.env.example` to `apps/web/.env`.
 
-### Step 2: Set Up Python Virtual Environment
-Set up the Python environment required by the Qelvora AI backend service inside the `vidya-ai` subdirectory:
-
+### Step 3: Initialize Database & Clean Fresh-School Admin
+Start PostgreSQL (`npm run dev:db`), sync the schema, and seed **only** a clean Admin account + School Settings (no demo students or fake exams):
 ```bash
-cd vidya-ai/backend
-
-# Create virtual environment
-python -m venv .venv
-
-# Activate virtual environment
-# On Windows (PowerShell):
-.venv\Scripts\Activate.ps1
-# On Windows (CMD):
-.venv\Scripts\activate.bat
-# On macOS/Linux:
-source .venv/bin/activate
-
-# Install required python packages
-pip install -r requirements.txt
+npm run dev:db
+npx prisma db push --workspace=services/gateway
+npm run db:fresh-school
 ```
+*(Optional: You can pass environment variables `SCHOOL_NAME="Sunrise Public School"`, `SCHOOL_BOARD="CBSE"`, `ADMIN_EMAIL="admin@sunriseschool.edu"`, `ADMIN_PASSWORD="YourPassword"` before running `npm run db:fresh-school`. If you want sample demo data instead, run `npm run db:seed`.)*
 
----
-
-### Step 3: Configure Environment Variables
-1. Create a `.env` file inside `backend/` by copying `backend/.env.example` and set:
-   - `MONGODB_URL` (your MongoDB connection string)
-   - `JWT_SECRET_KEY` (any secure random string)
-   - `EMBEDDING_ENCRYPTION_KEY` (AES encryption key for facial data)
-2. Create a `.env` file inside `vidya-ai/backend/` by copying `vidya-ai/backend/.env.example` and set:
-   - `EMERGENT_LLM_KEY` (your Gemini API Key)
-
----
-
-### Step 4: Run the Application
-Start the entire stack concurrently using a single command in the project root:
-
+### Step 4: Start & Configure the New School
 ```bash
-npm start
+npm run dev
 ```
+- **Web Portal**: `http://localhost:3600`
+- **Gateway API**: `http://localhost:8010/api/health`
 
-This will concurrently run:
-- Main Portal Frontend: [http://localhost:3000](http://localhost:3000)
-- Node Backend API: [http://localhost:8000](http://localhost:8000) (Spawned automatically by Node backend)
-- Qelvora AI Python Backend: http://localhost:8081 (Spawned automatically by Node backend)
-- Qelvora AI Frontend Portal: http://localhost:3001 (Spawned automatically by Node backend)
-
-Logs from the auto-spawned processes will be written to `backend/school_crm_backend.log` and `backend/school_crm_frontend.log`.
+After signing in as Admin:
+1. Go to **Admin Panel -> School Settings** to set the new school's Name, Logo, Board, Timings, and Period structure.
+2. Go to **Academic Management -> Bulk Upload Students (Excel/CSV)** to upload the school's roster — classes (including `11th`/`12th` Science/Commerce/Arts streams & sections like `PCMB`, `PCMC`, `CEBA`, `CSBA`) and parent/student logins are created automatically.
 
 ---
 

@@ -383,7 +383,7 @@ const AdminPage = () => {
       }
     });
     // 3. Fallback standard grades
-    ['Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '12th'].forEach(s => {
+    ['Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '11th Science', '11th Commerce', '11th Arts', '12th', '12th Science', '12th Commerce', '12th Arts'].forEach(s => {
       if (!seen.has(s)) {
         seen.add(s);
         list.push(s);
@@ -772,17 +772,25 @@ const AdminPage = () => {
     }
 
     // Load existing slots for this teacher from weeklyTimetable
+    const selTeacher = employees.find(t => (t._id && t._id.toString() === teacherId.toString()) || (t.id && t.id.toString() === teacherId.toString()));
     const teacherSlots = weeklyTimetable.filter(e => {
-      const tid = e.teacher?._id || e.teacher;
-      return tid?.toString() === teacherId.toString();
+      const tid = e.teacherId || e.teacherObj?._id || e.teacherObj?.id || e.teacher?._id || e.teacher;
+      const matchId = Boolean(tid && tid.toString() === teacherId.toString());
+      const matchName = Boolean(
+        selTeacher && (
+          (e.teacherName && e.teacherName.toLowerCase().trim() === selTeacher.name?.toLowerCase().trim()) ||
+          (typeof e.teacher === 'string' && e.teacher.toLowerCase().trim() === selTeacher.name?.toLowerCase().trim())
+        )
+      );
+      return matchId || matchName;
     });
 
     const newGridState = {};
     teacherSlots.forEach(slot => {
       const cellKey = `${slot.day}-${slot.period}`;
       newGridState[cellKey] = {
-        classId: slot.class?._id || slot.class || '',
-        subjectId: slot.subject?._id || slot.subject || ''
+        classId: slot.classId || slot.class?._id || slot.class?.id || slot.class || '',
+        subjectId: slot.subjectId || slot.subjectObj?._id || slot.subjectObj?.id || slot.subject?._id || ''
       };
     });
     setBulkGridState(newGridState);
@@ -807,16 +815,18 @@ const AdminPage = () => {
 
     setIsSavingBulkTimetable(true);
     try {
-      // Build slots array of { day, period, classId, subjectId }
+      // Build slots array of { day, period, classId, subjectId, timeSlot }
       const slots = [];
       Object.entries(bulkGridState).forEach(([key, val]) => {
         const [day, period] = key.split('-');
         if (val.classId && val.subjectId) {
+          const pMeta = calculatedPeriods.find(cp => Number(cp.period) === Number(period));
           slots.push({
             day,
             period: Number(period),
             classId: val.classId,
-            subjectId: val.subjectId
+            subjectId: val.subjectId,
+            ...(pMeta?.timeSlot ? { timeSlot: pMeta.timeSlot } : {})
           });
         }
       });
@@ -861,13 +871,21 @@ const AdminPage = () => {
     calculatedPeriods.forEach(p => {
       const row = [`Period ${p.period} (${p.timeSlot})`];
       ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].forEach(day => {
+        const selExpTeacher = employees.find(t => (t._id && t._id.toString() === selectedTeacherForGrid?.toString()) || (t.id && t.id.toString() === selectedTeacherForGrid?.toString()));
         const slot = weeklyTimetable.find(e => {
           if (selectedViewType === 'class') {
-            const cid = e.class?._id || e.class;
+            const cid = e.classId || e.class?._id || e.class?.id || e.class;
             return cid?.toString() === selectedClassForGrid?.toString() && e.day === day && Number(e.period) === Number(p.period);
           } else {
-            const tid = e.teacher?._id || e.teacher;
-            return tid?.toString() === selectedTeacherForGrid?.toString() && e.day === day && Number(e.period) === Number(p.period);
+            const tid = e.teacherId || e.teacherObj?._id || e.teacherObj?.id || e.teacher?._id || e.teacher;
+            const matchId = Boolean(tid && tid.toString() === selectedTeacherForGrid?.toString());
+            const matchName = Boolean(
+              selExpTeacher && (
+                (e.teacherName && e.teacherName.toLowerCase().trim() === selExpTeacher.name?.toLowerCase().trim()) ||
+                (typeof e.teacher === 'string' && e.teacher.toLowerCase().trim() === selExpTeacher.name?.toLowerCase().trim())
+              )
+            );
+            return (matchId || matchName) && e.day === day && Number(e.period) === Number(p.period);
           }
         });
         if (slot) {
@@ -7736,7 +7754,7 @@ Office of the Principal / Academic Administration`
                         onChange={(e) => setClassStandard(e.target.value)}
                         className="flex-1 px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 focus:ring-2 focus:ring-[#93C5FD]/20 focus:border-[#29456D] outline-none font-medium text-xs cursor-pointer shadow-2xs"
                       >
-                        {(settings.standardsList || ['Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '12th']).map(std => (
+                        {(settings.standardsList || ['Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '11th Science', '11th Commerce', '11th Arts', '12th', '12th Science', '12th Commerce', '12th Arts']).map(std => (
                           <option key={std} value={std}>{std}</option>
                         ))}
                       </select>
@@ -7746,7 +7764,7 @@ Office of the Principal / Academic Administration`
                           const newStd = window.prompt("Enter new Standard name (e.g. PUC, Degree):");
                           if (newStd && newStd.trim()) {
                             const trimmed = newStd.trim();
-                            const currentList = settings.standardsList || ['Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '12th'];
+                            const currentList = settings.standardsList || ['Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '11th Science', '11th Commerce', '11th Arts', '12th', '12th Science', '12th Commerce', '12th Arts'];
                             if (currentList.some(s => s.toLowerCase() === trimmed.toLowerCase())) {
                               toast.error("Standard already exists");
                               return;

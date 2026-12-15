@@ -96,6 +96,11 @@ export const publishExam = async (id) => {
   return res.data;
 };
 
+export const publishExamResults = async (id) => {
+  const res = await api.post(`/online-exam/exams/${id}/publish-results`);
+  return res.data;
+};
+
 export const archiveExam = async (id) => {
   const res = await api.post(`/online-exam/exams/${id}/archive`);
   return res.data;
@@ -108,6 +113,11 @@ export const deleteExam = async (id) => {
 
 export const randomizeExamPool = async (id, data) => {
   const res = await api.post(`/online-exam/exams/${id}/randomize-pool`, data);
+  return res.data;
+};
+
+export const attachQuestionsToExam = async (id, questionIds) => {
+  const res = await api.post(`/online-exam/exams/${id}/attach-questions`, { questionIds });
   return res.data;
 };
 

@@ -9,6 +9,21 @@ import { protect, authorize } from '../middleware/authMiddleware.js';
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 150 * 1024 * 1024 } });
 
+const getStandardVariants = (std) => {
+  if (!std) return [];
+  const raw = String(std).trim();
+  const streamMatch = raw.match(/^(11|12)(?:st|nd|rd|th)?\s+(science|commerce|arts)$/i);
+  if (streamMatch) {
+    const num = streamMatch[1];
+    const stream = streamMatch[2].charAt(0).toUpperCase() + streamMatch[2].slice(1).toLowerCase();
+    return [...new Set([raw, `${num}th ${stream}`, `${num} ${stream}`, `Class ${num} ${stream}`, `Grade ${num} ${stream}`])];
+  }
+  const num = raw.replace(/\D/g, '');
+  if (!num) return [raw];
+  const suffix = num === '1' ? 'st' : num === '2' ? 'nd' : num === '3' ? 'rd' : 'th';
+  return [...new Set([raw, num, `${num}${suffix}`, `Class ${num}`, `Grade ${num}`])];
+};
+
 // =========================================================================
 // HELPER UTILITIES
 // =========================================================================
@@ -160,6 +175,9 @@ async function evaluateAttemptOnServer(attemptId, prismaClient = prisma) {
 
   // Cap score: minimum 0 (unless negative score explicitly allowed)
   if (totalScore < 0) totalScore = 0.0;
+  if (exam.questions.length === 0 && exam.totalMarks > 0) {
+    totalPossibleScore = Number(exam.totalMarks);
+  }
   totalScore = Number(totalScore.toFixed(2));
   totalPossibleScore = Number(totalPossibleScore.toFixed(2));
 
@@ -1616,10 +1634,10 @@ router.post('/exams/:id/publish', protect, authorize('admin', 'teacher'), async 
       return res.status(404).json({ success: false, message: 'Exam not found' });
     }
 
-    if (exam.questions.length === 0) {
+    if (exam.questions.length === 0 && !exam.questionPaperUrl) {
       return res.status(400).json({
         success: false,
-        message: 'Cannot publish exam: At least 1 question must be added to the exam.'
+        message: 'Cannot publish exam: At least 1 question or an uploaded Question Paper must be attached to the exam.'
       });
     }
 
@@ -1690,6 +1708,50 @@ router.post('/exams/:id/publish', protect, authorize('admin', 'teacher'), async 
       }
     });
 
+    // Notify ONLY targeted students / parents (class, stream & combination specific)
+    try {
+      const startStr = new Date(exam.startDateTime).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+      const endStr = new Date(exam.endDateTime).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+      const noticeBody = `${exam.subject} Online Exam "${exam.title}" (${exam.totalMarks} Marks, ${exam.durationMinutes} mins) is scheduled from ${startStr} to ${endStr}.`;
+
+      for (const a of exam.assignments) {
+        let targetType = 'CLASS';
+        let targetStandard = a.standard || '';
+        let targetSection = (!a.section || a.section.toLowerCase() === 'all') ? '' : a.section;
+        let targetStudentIds = [];
+
+        if (a.studentId) {
+          targetType = 'STUDENT';
+          targetStandard = '';
+          targetSection = '';
+          targetStudentIds = [a.studentId];
+        } else if (!targetStandard || targetStandard.toLowerCase() === 'all') {
+          targetType = 'ALL';
+          targetStandard = '';
+          targetSection = '';
+        }
+
+        await prisma.parentNotice.create({
+          data: {
+            title: `Online Exam: ${exam.title} (${exam.subject})`,
+            message: noticeBody,
+            category: 'ACADEMIC',
+            priority: 'IMPORTANT',
+            targetType,
+            targetStandard,
+            targetSection,
+            targetStudentIds,
+            senderId: req.user.id || '',
+            senderName: req.user.name || 'Examination Cell',
+            senderRole: req.user.role || 'admin',
+            requiresAck: false
+          }
+        });
+      }
+    } catch (notifyErr) {
+      console.warn('Online exam notice dispatch warning:', notifyErr.message);
+    }
+
     res.json({
       success: true,
       message: `Exam published successfully! Current status: ${newStatus}`,
@@ -1697,6 +1759,88 @@ router.post('/exams/:id/publish', protect, authorize('admin', 'teacher'), async 
     });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+/**
+ * POST /api/online-exam/exams/:id/publish-results
+ * Release Online Exam Report Cards to all eligible students in the Student Portal
+ */
+router.post('/exams/:id/publish-results', protect, authorize('admin', 'teacher'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const exam = await prisma.onlineExam.findUnique({
+      where: { id },
+      include: { assignments: true }
+    });
+    if (!exam) {
+      return res.status(404).json({ success: false, message: 'Exam not found' });
+    }
+
+    const updated = await prisma.onlineExam.update({
+      where: { id },
+      data: {
+        resultReleaseMode: 'IMMEDIATE',
+        resultReleaseTime: new Date()
+      }
+    });
+
+    await prisma.onlineExamAuditLog.create({
+      data: {
+        examId: id,
+        action: 'PUBLISH_RESULTS',
+        actorId: req.user.id,
+        actorName: req.user.name,
+        actorRole: req.user.role,
+        details: { releasedAt: new Date().toISOString() }
+      }
+    }).catch(() => {});
+
+    // Notify targeted students/parents that their Online Exam Report Card is ready
+    try {
+      for (const a of exam.assignments || []) {
+        let targetType = 'CLASS';
+        let targetStandard = a.standard || '';
+        let targetSection = (!a.section || a.section.toLowerCase() === 'all') ? '' : a.section;
+        let targetStudentIds = [];
+
+        if (a.studentId) {
+          targetType = 'STUDENT';
+          targetStandard = '';
+          targetSection = '';
+          targetStudentIds = [a.studentId];
+        } else if (!targetStandard || targetStandard.toLowerCase() === 'all') {
+          targetType = 'ALL';
+          targetStandard = '';
+          targetSection = '';
+        }
+
+        await prisma.parentNotice.create({
+          data: {
+            title: `Report Card Published: ${exam.title} (${exam.subject})`,
+            message: `Your Online Exam Report Card for "${exam.title}" (${exam.subject}) has been published. Open Online Exam in your portal to view & print your report card.`,
+            category: 'ACADEMIC',
+            priority: 'IMPORTANT',
+            targetType,
+            targetStandard,
+            targetSection,
+            targetStudentIds,
+            senderId: req.user.id || '',
+            senderName: req.user.name || 'Examination Cell',
+            senderRole: req.user.role || 'admin',
+            requiresAck: false
+          }
+        });
+      }
+    } catch (_) {}
+
+    return res.json({
+      success: true,
+      message: `Report cards published for "${exam.title}"! Students can now view them in their portal.`,
+      data: formatLegacyId(updated)
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
   }
 });
 
@@ -1847,6 +1991,69 @@ router.post('/exams/:id/randomize-pool', protect, authorize('admin', 'teacher'),
   }
 });
 
+/**
+ * POST /api/online-exam/exams/:id/attach-questions
+ * Attach selected Question Bank questions to an existing exam without duplicates
+ */
+router.post('/exams/:id/attach-questions', protect, authorize('admin', 'teacher'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { questionIds = [] } = req.body || {};
+    if (!Array.isArray(questionIds) || questionIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'Please select at least one question.' });
+    }
+
+    const exam = await prisma.onlineExam.findUnique({
+      where: { id },
+      include: { questions: true }
+    });
+    if (!exam) {
+      return res.status(404).json({ success: false, message: 'Examination not found' });
+    }
+
+    const existingIds = new Set((exam.questions || []).map(eq => eq.questionId));
+    const toAddIds = questionIds.filter(qId => qId && !existingIds.has(qId));
+
+    if (toAddIds.length === 0) {
+      return res.json({
+        success: true,
+        message: 'All selected questions are already attached to this exam.',
+        addedCount: 0,
+        totalQuestions: exam.questions.length
+      });
+    }
+
+    const questionsData = await prisma.onlineQuestion.findMany({
+      where: { id: { in: toAddIds } },
+      include: { options: true }
+    });
+
+    let nextOrder = exam.questions.length;
+    for (const q of questionsData) {
+      await prisma.onlineExamQuestion.create({
+        data: {
+          examId: id,
+          questionId: q.id,
+          orderIndex: nextOrder++,
+          marks: q.marks,
+          negativeMarks: q.negativeMarks,
+          questionSnapshot: q
+        }
+      });
+    }
+
+    const totalQuestions = exam.questions.length + questionsData.length;
+    return res.json({
+      success: true,
+      message: `Added ${questionsData.length} question(s) to "${exam.title}" (Total: ${totalQuestions}).`,
+      addedCount: questionsData.length,
+      totalQuestions
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 // =========================================================================
 // 3. STUDENT EXAMINATION WORKFLOW & ATTEMPTS APIs
 // =========================================================================
@@ -1866,8 +2073,7 @@ router.get('/student/my-exams', protect, async (req, res) => {
         where: {
           OR: [
             { userId: req.user.id },
-            { email: userEmail },
-            { parentEmail: userEmail }
+            ...(userEmail ? [{ email: { equals: userEmail, mode: 'insensitive' } }, { parentEmail: { equals: userEmail, mode: 'insensitive' } }] : [])
           ]
         }
       });
@@ -1886,17 +2092,22 @@ router.get('/student/my-exams', protect, async (req, res) => {
     }
 
     const now = new Date();
+    const stdVariants = getStandardVariants(student.standard);
+    const stuSection = String(student.section || '').trim();
 
-    // Find all exams matching student's standard, section, or studentId
+    // Find all exams matching student's standard (stream-isolated), section/combination, or studentId
     const exams = await prisma.onlineExam.findMany({
       where: {
         status: { in: ['PUBLISHED', 'ACTIVE', 'COMPLETED'] },
         assignments: {
           some: {
             OR: [
-              { standard: 'All' },
-              { standard: student.standard, section: 'All' },
-              { standard: student.standard, section: student.section },
+              { standard: { equals: 'All', mode: 'insensitive' } },
+              ...(stdVariants.length > 0 ? [
+                { standard: { in: stdVariants }, section: { in: ['All', 'ALL', ''] } },
+                { standard: { in: stdVariants }, section: null },
+                ...(stuSection ? [{ standard: { in: stdVariants }, section: { equals: stuSection, mode: 'insensitive' } }] : [])
+              ] : []),
               { studentId: student.id }
             ]
           }
@@ -1931,6 +2142,13 @@ router.get('/student/my-exams', protect, async (req, res) => {
         studentStatus = 'UPCOMING';
       }
 
+      let isResultReleased = true;
+      if (e.resultReleaseMode === 'MANUAL') {
+        isResultReleased = e.status === 'COMPLETED';
+      } else if (e.resultReleaseMode === 'SCHEDULED' && e.resultReleaseTime) {
+        isResultReleased = now >= new Date(e.resultReleaseTime);
+      }
+
       return {
         id: e.id,
         examCode: e.examCode,
@@ -1938,6 +2156,7 @@ router.get('/student/my-exams', protect, async (req, res) => {
         description: e.description,
         subject: e.subject,
         standard: e.standard,
+        section: e.section,
         durationMinutes: e.durationMinutes,
         totalMarks: e.totalMarks,
         passingMarks: e.passingMarks,
@@ -1945,6 +2164,10 @@ router.get('/student/my-exams', protect, async (req, res) => {
         negativeMarkValue: e.negativeMarkValue,
         maxAttempts: e.maxAttempts,
         questionsCount: e._count.questions,
+        questionPaperUrl: e.questionPaperUrl || null,
+        questionPaperName: e.questionPaperName || null,
+        resultReleaseMode: e.resultReleaseMode,
+        isResultReleased,
         startDateTime: e.startDateTime,
         endDateTime: e.endDateTime,
         isLive,
@@ -1954,6 +2177,9 @@ router.get('/student/my-exams', protect, async (req, res) => {
         attemptsCount: attempts.length,
         latestAttemptId: latestAttempt?.id || null,
         latestAttemptScore: latestAttempt?.scoreObtained ?? null,
+        latestAttemptMaxScore: latestAttempt?.totalPossibleScore ?? e.totalMarks,
+        latestAttemptPercentage: latestAttempt?.percentage ?? null,
+        latestAttemptPassed: latestAttempt?.isPassed ?? null,
         latestAttemptStatus: latestAttempt?.status || null
       };
     });
@@ -2259,6 +2485,8 @@ router.get('/student/attempts/:attemptId/session', protect, async (req, res) => 
         title: exam.title,
         subject: exam.subject,
         examCode: exam.examCode,
+        questionPaperUrl: exam.questionPaperUrl || null,
+        questionPaperName: exam.questionPaperName || null,
         questions: clientQuestions
       }
     });
@@ -2376,8 +2604,8 @@ router.post('/student/exams/:id/start', protect, async (req, res) => {
       return res.status(400).json({ success: false, message: 'This examination has ended' });
     }
 
-    // Auto-link questions from Question Bank if exam has 0 questions
-    if (!exam.questions || exam.questions.length === 0) {
+    // Auto-link questions from Question Bank ONLY when exam has neither questions nor an uploaded question paper
+    if ((!exam.questions || exam.questions.length === 0) && !exam.questionPaperUrl) {
       const poolQuestions = await prisma.onlineQuestion.findMany({
         where: {
           subject: { contains: exam.subject.trim(), mode: 'insensitive' },
@@ -2417,7 +2645,7 @@ router.post('/student/exams/:id/start', protect, async (req, res) => {
             assignments: true
           }
         });
-      } else {
+      } else if (!exam.questionPaperUrl) {
         return res.status(400).json({
           success: false,
           message: 'This examination does not have any questions assigned yet. Please upload or link questions first.'
@@ -2432,8 +2660,7 @@ router.post('/student/exams/:id/start', protect, async (req, res) => {
       where: {
         OR: [
           { userId: req.user.id },
-          { email: userEmail },
-          { parentEmail: userEmail }
+          ...(userEmail ? [{ email: { equals: userEmail, mode: 'insensitive' } }, { parentEmail: { equals: userEmail, mode: 'insensitive' } }] : [])
         ]
       }
     });
@@ -2631,6 +2858,8 @@ router.post('/student/exams/:id/start', protect, async (req, res) => {
         title: exam.title,
         subject: exam.subject,
         examCode: exam.examCode,
+        questionPaperUrl: exam.questionPaperUrl || null,
+        questionPaperName: exam.questionPaperName || null,
         questions: clientQuestions
       }
     });
@@ -2987,6 +3216,11 @@ router.get('/student/attempts/:attemptId/result', protect, async (req, res) => {
       });
     }
 
+    const [studentRecord, schoolSettings] = await Promise.all([
+      prisma.student.findUnique({ where: { id: attempt.studentId } }).catch(() => null),
+      prisma.schoolSettings.findFirst().catch(() => null)
+    ]);
+
     res.json({
       success: true,
       isPendingRelease: false,
@@ -2997,6 +3231,16 @@ router.get('/student/attempts/:attemptId/result', protect, async (req, res) => {
         examTitle: exam.title,
         examCode: exam.examCode,
         subject: exam.subject,
+        standard: exam.standard,
+        section: exam.section,
+        schoolName: schoolSettings?.schoolName || 'Qelvora School CRM',
+        schoolLogo: schoolSettings?.schoolLogo || '',
+        schoolBoard: schoolSettings?.board || 'CBSE',
+        studentName: studentRecord?.name || req.user?.name || 'Student',
+        studentAdmissionNo: studentRecord?.studentId || '',
+        studentStandard: studentRecord?.standard || exam.standard || '',
+        studentSection: studentRecord?.section || exam.section || '',
+        studentRollNumber: studentRecord?.rollNumber || '',
         attemptNumber: attempt.attemptNumber,
         startTime: attempt.startTime,
         submitTime: attempt.submitTime,

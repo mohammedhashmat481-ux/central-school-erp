@@ -23,7 +23,9 @@ import {
   VideoOff,
   Lock,
   AlertOctagon,
-  Eye
+  Eye,
+  FileText,
+  Download
 } from 'lucide-react';
 import {
   startExamAttempt,
@@ -108,7 +110,9 @@ const StudentExamScreen = () => {
           enableIntegrityShield: d.enableIntegrityShield,
           maxIntegrityViolations: maxV,
           navigationMode: sec.navigationMode || d.navigationMode || 'FREE',
-          securitySettings: sec
+          securitySettings: sec,
+          questionPaperUrl: d.questionPaperUrl || null,
+          questionPaperName: d.questionPaperName || null
         });
         setMaxAllowedViolations(maxV);
         setViolationsCount(currentV);
@@ -796,6 +800,64 @@ const StudentExamScreen = () => {
                 })}
               </div>
             </div>
+          ) : examMeta?.questionPaperUrl ? (
+            <div className="space-y-4">
+              <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-900 text-white flex items-center justify-center shrink-0">
+                    <FileText className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-black text-indigo-950">
+                      {examMeta.questionPaperName || 'Official Question Paper'}
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      Review the uploaded question paper below and click Submit Exam once you finish.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={examMeta.questionPaperUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    download
+                    className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-indigo-200 text-indigo-900 rounded-xl text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Open / Download Paper</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setIsSubmitModalOpen(true)}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Submit Exam</span>
+                  </button>
+                </div>
+              </div>
+
+              {examMeta.questionPaperUrl.toLowerCase().endsWith('.pdf') ? (
+                <div className="w-full h-[540px] rounded-2xl border border-slate-200 overflow-hidden bg-slate-100">
+                  <iframe
+                    src={examMeta.questionPaperUrl}
+                    title={examMeta.questionPaperName || 'Question Paper'}
+                    className="w-full h-full border-0"
+                  />
+                </div>
+              ) : (
+                <div className="p-8 rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 text-center space-y-2">
+                  <FileText className="w-10 h-10 text-indigo-600 mx-auto" />
+                  <p className="font-bold text-slate-800 text-sm">
+                    Question Paper Attached: {examMeta.questionPaperName || 'Document'}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Click &ldquo;Open / Download Paper&rdquo; above to view the document, then click &ldquo;Submit Exam&rdquo; when done.
+                  </p>
+                </div>
+              )}
+            </div>
           ) : (
             <div className="text-center py-12 space-y-3">
               <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto" />
@@ -812,6 +874,7 @@ const StudentExamScreen = () => {
           )}
 
           {/* Bottom Controls Bar */}
+          {questions.length > 0 && (
           <div className="pt-6 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <button
@@ -870,6 +933,7 @@ const StudentExamScreen = () => {
               </button>
             </div>
           </div>
+          )}
         </div>
 
         {/* Right Column: Question Palette & Status */}

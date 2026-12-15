@@ -10,7 +10,8 @@
     "build": "node -e \"console.log('Gateway service ready')\"",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
-    "seed": "node scripts/seedMasterDemoData.js"
+    "seed": "node scripts/seedMasterDemoData.js",
+    "fresh-school": "node scripts/seedFreshSchool.js"
   },
   "dependencies": {
     "@prisma/client": "^5.14.0",
