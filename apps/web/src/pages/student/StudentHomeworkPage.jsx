@@ -24,7 +24,7 @@ import {
 
 export default function StudentHomeworkPage() {
   const { user } = useAuth();
-  const studentName = user?.name || 'Aarav Sharma';
+  const studentName = user?.name || 'Student';
 
   const [activeFilter, setActiveFilter] = useState('ALL');
   const [isLoading, setIsLoading] = useState(false);
@@ -35,41 +35,8 @@ export default function StudentHomeworkPage() {
   // Homework & Assignments State
   const [homeworkList, setHomeworkList] = useState([]);
 
-  // Learning Roadmap State
-  const [learningRoadmap] = useState([
-    {
-      id: 'LR-01',
-      subject: 'Mathematics',
-      title: 'Algebraic Equations & Quadratic Graphs',
-      progress: 75,
-      targetDate: 'Nov 30, 2026',
-      badges: ['Mastery Unit', '92% Quiz Avg']
-    },
-    {
-      id: 'LR-02',
-      subject: 'Science (Physics)',
-      title: 'Mechanics & Newton Laws of Motion',
-      progress: 60,
-      targetDate: 'Dec 15, 2026',
-      badges: ['Lab Certified']
-    },
-    {
-      id: 'LR-03',
-      subject: 'Computer Science',
-      title: 'Python Fundamentals & Loops',
-      progress: 90,
-      targetDate: 'Oct 30, 2026',
-      badges: ['Top Performer', 'Project Done']
-    },
-    {
-      id: 'LR-04',
-      subject: 'English Literature',
-      title: 'Creative Writing & Prose Analysis',
-      progress: 45,
-      targetDate: 'Jan 10, 2027',
-      badges: ['Grammar Level 4']
-    }
-  ]);
+  // Learning Roadmap State (populated from real curriculum/assignments when available)
+  const [learningRoadmap] = useState([]);
 
   const filteredHomework = homeworkList.filter(hw => {
     if (activeFilter === 'ALL') return true;
@@ -110,40 +77,11 @@ export default function StudentHomeworkPage() {
         });
         setHomeworkList(mapped);
       } else {
-        // Fallback default sample assignments if no assignments created yet
-        setHomeworkList([
-          {
-            id: 'HW-01',
-            subject: 'Mathematics',
-            title: 'Quadratic Equations Exercise 4.2 & Word Problems',
-            dueDate: 'Tomorrow (09:00 AM)',
-            teacher: 'Priya Patel',
-            status: 'Pending',
-            description: 'Solve questions 1 through 15 on page 84. Show complete step-by-step working.'
-          },
-          {
-            id: 'HW-02',
-            subject: 'Science (Physics)',
-            title: "Newton's Third Law Lab Activity Summary",
-            dueDate: 'Wednesday, Oct 14',
-            teacher: 'Priya Patel',
-            status: 'Submitted',
-            description: 'Document observations from the balloon rocket experiment with labeled diagram.'
-          },
-          {
-            id: 'HW-03',
-            subject: 'English Literature',
-            title: 'Poem Analysis: The Road Not Taken by Robert Frost',
-            dueDate: 'Thursday, Oct 15',
-            teacher: 'Ananya Sen',
-            status: 'Reviewed',
-            grade: 'A+ (98%)',
-            description: 'Write a 250-word reflective paragraph on themes of choice and consequences.'
-          }
-        ]);
+        setHomeworkList([]);
       }
     } catch (err) {
-      console.warn('Could not load online homework, using fallback curriculum:', err);
+      console.warn('Could not load online homework:', err);
+      setHomeworkList([]);
     } finally {
       setIsLoading(false);
     }
@@ -350,7 +288,11 @@ export default function StudentHomeworkPage() {
                 </div>
 
                 <div className="space-y-4">
-                  {learningRoadmap.map((item, index) => (
+                  {learningRoadmap.length === 0 ? (
+                    <div className="text-center py-8 px-4 bg-slate-50 rounded-2xl border border-dashed border-slate-200 text-xs text-slate-500">
+                      No learning roadmap milestones published yet.
+                    </div>
+                  ) : learningRoadmap.map((item, index) => (
                     <div key={item.id} className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
                       <div className="flex items-start justify-between gap-2">
                         <div>

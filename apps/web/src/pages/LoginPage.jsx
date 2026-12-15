@@ -21,12 +21,6 @@ import useGeolocation from '../hooks/useGeolocation';
 const FaceVerification = lazy(() => import('../components/face/FaceVerification'));
 const QrScanner = lazy(() => import('@yudiel/react-qr-scanner').then(m => ({ default: m.Scanner })));
 
-const DEMO_ACCOUNTS = [
-  { role: 'Admin', email: 'admin@qelvora.in', pass: 'Welcome@123', badge: 'Admin Portal' },
-  { role: 'Teacher', email: 'priya.patel@qelvora.in', pass: 'Welcome@123', badge: 'Faculty Portal' },
-  { role: 'Student & Parent', email: 'aarav.sharma@qelvora.in', pass: 'Welcome@123', badge: 'Student & Parents Portal' },
-];
-
 const LoginPage = () => {
   const navigate = useNavigate();
   const { loginSuccess, faceVerified } = useAuth();
@@ -35,11 +29,11 @@ const LoginPage = () => {
   // Mode & step
   const [loginMode, setLoginMode] = useState('password'); // 'password' | 'face' | 'qr'
   const [step, setStep] = useState('credentials'); // 'credentials' | 'face-verify'
-  const [selectedRoleTab, setSelectedRoleTab] = useState('Admin');
+  const [selectedRoleTab] = useState(null);
   
   // Credentials
-  const [email, setEmail] = useState('admin@qelvora.in');
-  const [password, setPassword] = useState('Welcome@123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [userId, setUserId] = useState('');
   
@@ -368,19 +362,6 @@ const LoginPage = () => {
       toast.error('Could not load profile');
     }
   }, [faceVerified, navigate]);
-
-  /**
-   * Demo Account Fast Fill
-   */
-  const applyDemoAccount = (demo) => {
-    setSelectedRoleTab(demo.role);
-    setEmail(demo.email);
-    setPassword(demo.pass);
-    setOfflineMode(true);
-    setErrors({});
-    setLocationError(null);
-    toast.success(`Loaded ${demo.role} profile`);
-  };
 
   /**
    * Mock Forgot Password Submit
@@ -795,31 +776,6 @@ const LoginPage = () => {
                 </div>
               )}
 
-              {/* Senior Dev Polish: 1-Click Fast Demo Fill */}
-              <div className="mt-6 pt-5 border-t border-slate-100">
-                <div className="flex items-center justify-between mb-2.5">
-                  <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                    Quick Demo Profiles
-                  </span>
-                  <span className="text-[10px] text-slate-400">Click to auto-fill</span>
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {DEMO_ACCOUNTS.map((demo) => (
-                    <button
-                      key={demo.role}
-                      type="button"
-                      onClick={() => applyDemoAccount(demo)}
-                      className={`px-2 py-1.5 rounded-lg text-xs font-semibold border transition-all text-center ${
-                        selectedRoleTab === demo.role
-                          ? 'bg-blue-50/90 border-blue-600 text-blue-700 font-bold shadow-xs'
-                          : 'bg-slate-50/70 hover:bg-slate-100 border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      {demo.role}
-                    </button>
-                  ))}
-                </div>
-              </div>
             </>
           ) : (
             /* Face Verification View */

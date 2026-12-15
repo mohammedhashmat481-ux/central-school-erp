@@ -23,18 +23,24 @@ router.get('/', protect, async (req, res) => {
         orList.push({ recipientRole: 'teacher' });
         if (user.teacherId) orList.push({ recipientId: user.teacherId });
         if (user.id) orList.push({ recipientId: user.id });
-      } else if (roleLower === 'student') {
-        orList.push({ recipientRole: 'STUDENT' });
-        orList.push({ recipientRole: 'student' });
-        if (user.standard) {
-          orList.push({ targetStandard: user.standard });
+      } else if (roleLower === 'student' || roleLower === 'parent') {
+        orList.push({ recipientRole: 'STUDENT' }, { recipientRole: 'student' });
+        if (roleLower === 'parent') {
+          orList.push({ recipientRole: 'PARENT' }, { recipientRole: 'parent' });
         }
-      } else if (roleLower === 'parent') {
-        orList.push({ recipientRole: 'PARENT' });
-        orList.push({ recipientRole: 'parent' });
-        orList.push({ recipientRole: 'STUDENT' });
-        if (user.standard) {
-          orList.push({ targetStandard: user.standard });
+        const userEmail = (user?.email || '').toLowerCase();
+        const linkedStudent = await prisma.student.findFirst({
+          where: {
+            OR: [
+              { userId: user.id },
+              ...(userEmail ? [{ email: { equals: userEmail, mode: 'insensitive' } }, { parentEmail: { equals: userEmail, mode: 'insensitive' } }] : [])
+            ]
+          },
+          select: { standard: true }
+        }).catch(() => null);
+        const stuStd = user.standard || linkedStudent?.standard;
+        if (stuStd) {
+          orList.push({ targetStandard: stuStd });
         }
       }
 
@@ -90,6 +96,25 @@ router.post('/', protect, authorize('admin', 'principal'), async (req, res) => {
         priority: priority || 'NORMAL'
       }
     });
+
+    // Also mirror to ParentNotice so notices sent from Broadcast modal appear in Student/Parent Notices & PTM Alerts
+    if (['ALL', 'STUDENT', 'PARENT'].includes(resolvedRole)) {
+      await prisma.parentNotice.create({
+        data: {
+          targetType: targetStandard ? 'CLASS' : 'ALL',
+          targetStandard: targetStandard || '',
+          targetSection: targetSection || '',
+          targetStudentIds: [],
+          category: 'ANNOUNCEMENT',
+          priority: (priority || 'NORMAL').toUpperCase(),
+          title,
+          message: noticeMessage,
+          senderId: req.user?.id || null,
+          senderName,
+          senderRole: req.user?.role || 'Principal'
+        }
+      }).catch(() => {});
+    }
 
     res.status(201).json({
       status: true,

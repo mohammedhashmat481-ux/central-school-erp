@@ -19,6 +19,18 @@ const getStandardVariants = (std) => {
   return [...new Set([raw, num, `${num}${suffix}`, `Class ${num}`, `Grade ${num}`])];
 };
 
+// For student inbox matching: a student in "11th Science" should also receive notices sent to "11th"
+const getStudentMatchStandards = (std) => {
+  const variants = getStandardVariants(std);
+  const raw = String(std || '').trim();
+  const streamMatch = raw.match(/^(11|12)(?:st|nd|rd|th)?\s+(science|commerce|arts)$/i);
+  if (streamMatch) {
+    const num = streamMatch[1];
+    variants.push(num, `${num}th`, `Class ${num}`, `Grade ${num}`);
+  }
+  return [...new Set(variants)];
+};
+
 const canManageParents = (req, res, next) => {
   const role = (req.user?.role || '').toLowerCase();
   const perms = Array.isArray(req.user?.permissions) ? req.user.permissions : [];
@@ -328,7 +340,8 @@ router.get('/my', async (req, res) => {
     }
 
     const { category = 'ALL', priority = 'ALL', search = '', unreadOnly = 'false' } = req.query;
-    const stdVariants = getStandardVariants(student.standard);
+    const stdVariants = getStudentMatchStandards(student.standard);
+    const secClean = String(student.section || '').trim();
 
     const where = {
       AND: [
@@ -338,7 +351,10 @@ router.get('/my', async (req, res) => {
             {
               targetType: 'CLASS',
               targetStandard: { in: stdVariants },
-              OR: [{ targetSection: '' }, { targetSection: student.section }]
+              OR: [
+                { targetSection: '' },
+                ...(secClean ? [{ targetSection: { equals: secClean, mode: 'insensitive' } }] : [])
+              ]
             },
             {
               targetType: 'STUDENT',
@@ -443,12 +459,12 @@ router.post('/:id/acknowledge', async (req, res) => {
       return res.status(404).json({ status: false, message: 'Notice not found' });
     }
 
-    const stdVariants = getStandardVariants(student.standard);
+    const stdVariants = getStudentMatchStandards(student.standard);
     const isEligible =
       notice.targetType === 'ALL' ||
       (notice.targetType === 'CLASS' &&
         stdVariants.includes(notice.targetStandard) &&
-        (!notice.targetSection || notice.targetSection === student.section)) ||
+        (!notice.targetSection || notice.targetSection.toLowerCase() === String(student.section || '').toLowerCase())) ||
       (notice.targetType === 'STUDENT' && notice.targetStudentIds.includes(student.id));
 
     if (!isEligible) {
@@ -836,6 +852,19 @@ router.post('/', canManageParents, async (req, res) => {
         totalRecipients
       }
     });
+
+    // Also mirror to Notification table so the header bell icon updates for students/parents
+    await prisma.notification.create({
+      data: {
+        title: String(title).trim(),
+        message: String(message).trim(),
+        recipientRole: normTargetType === 'ALL' ? 'ALL' : 'STUDENT',
+        targetStandard: resolvedStandard,
+        targetSection: resolvedSection,
+        senderName: req.user?.name || 'Principal',
+        priority: String(priority || 'NORMAL').toUpperCase()
+      }
+    }).catch(() => {});
 
     res.status(201).json({
       status: true,
