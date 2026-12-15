@@ -226,6 +226,7 @@ function normalizeStandard(val) {
 const STREAM_COMBO_MAP = {
   PCMB: 'Science',
   PCMC: 'Science',
+  PCMCS: 'Science',
   PCME: 'Science',
   PCMS: 'Science',
   PCB: 'Science',
@@ -250,9 +251,69 @@ function normalizeStreamLabel(val) {
   return String(val).trim();
 }
 
+// Smart worksheet parser: auto-detects the actual header row even if title banners or blank rows precede it
+function parseWorksheetSmart(worksheet) {
+  const matrix = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
+  if (!matrix || matrix.length === 0) return [];
+
+  const HEADER_HINTS = [
+    'name', 'student', 'class', 'standard', 'grade', 'admission', 'adm',
+    'sats', 'father', 'mother', 'parent', 'phone', 'contact', 'mobile',
+    'gender', 'section', 'roll', 'combination', 'stream', 'address', 'dob'
+  ];
+
+  let bestRowIdx = 0;
+  let bestScore = -1;
+  const scanLimit = Math.min(matrix.length, 15);
+
+  for (let r = 0; r < scanLimit; r++) {
+    const row = matrix[r];
+    if (!Array.isArray(row)) continue;
+    let score = 0;
+    for (const cell of row) {
+      const text = String(cell || '').trim().toLowerCase();
+      if (!text || text.length > 50) continue;
+      if (HEADER_HINTS.some(h => text.includes(h))) {
+        score++;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestRowIdx = r;
+    }
+  }
+
+  // Fallback to row 0 if no multi-column header row was detected
+  const headerIdx = bestScore >= 2 ? bestRowIdx : 0;
+  const rawHeaders = (matrix[headerIdx] || []).map((h, idx) => {
+    const clean = String(h || '').trim().replace(/\s+/g, ' ');
+    return clean || `__EMPTY_${idx}`;
+  });
+
+  const result = [];
+  for (let r = headerIdx + 1; r < matrix.length; r++) {
+    const rowArr = matrix[r];
+    if (!Array.isArray(rowArr)) continue;
+    const hasData = rowArr.some(cell => cell !== undefined && cell !== null && String(cell).trim() !== '');
+    if (!hasData) continue;
+
+    const obj = {};
+    for (let c = 0; c < rawHeaders.length; c++) {
+      const key = rawHeaders[c];
+      if (!key.startsWith('__EMPTY')) {
+        obj[key] = rowArr[c] !== undefined && rowArr[c] !== null ? rowArr[c] : '';
+      }
+    }
+    if (Object.keys(obj).length > 0) {
+      result.push(obj);
+    }
+  }
+  return result;
+}
+
 // Normalizer for row keys from Excel/CSV headers
 function normalizeRowData(row) {
-  const cleanKey = (str) => String(str || '').toLowerCase().replace(/[\*\(\)\:\_\-\s\/\\\[\]]/g, '');
+  const cleanKey = (str) => String(str || '').toLowerCase().replace(/[\*\(\)\:\_\-\s\/\\\[\]\'\.]/g, '');
   
   const cleanedRowMap = new Map();
   for (const [k, v] of Object.entries(row || {})) {
@@ -287,7 +348,7 @@ function normalizeRowData(row) {
     return '';
   };
 
-  const name = getVal('studentName', 'name', 'student_name', 'Student Name', 'Full Name', 'Name of Student');
+  const name = getVal('studentName', 'name', 'student_name', 'Student Name', 'Students Name', 'studentsname', 'Full Name', 'Name of Student');
   const rawStandard = getVal('classStandard', 'standard', 'class', 'Class', 'Standard', 'Grade');
   let standard = normalizeStandard(rawStandard);
   const rawStream = getVal('stream', 'Stream', 'Stream (11th/12th)', 'Branch', 'Faculty');
@@ -334,7 +395,7 @@ function normalizeRowData(row) {
   const guardianName = getVal('guardianName', 'Guardian Name', 'Primary Guardian');
   const guardianRelation = getVal('guardianRelation', 'Guardian Relation', 'Relationship');
   const parentName = getVal('parentName', 'Parent Name', 'Guardian Name') || ([fatherName, motherName, guardianName].filter(Boolean).join(' / '));
-  const parentPhone = getVal('parentPhone', 'phone', 'contact', 'Mobile', 'Mobile No', 'Parent Mobile', 'Parent Phone', 'Contact No').replace(/\D/g, '');
+  const parentPhone = getVal('parentPhone', 'parents contact', 'parent contact', 'parentscontact', 'Parent Mobile', 'Parent Phone', 'Father Phone', 'Mother Phone', 'Mobile', 'Mobile No', 'Contact No', 'phone', 'contact').replace(/\D/g, '');
   const parentWhatsapp = getVal('parentWhatsapp', 'WhatsApp', 'Parent WhatsApp', 'whatsappNumber').replace(/\D/g, '') || '';
   const parentEmail = getVal('parentEmail', 'email', 'Email', 'Parent Email') || null;
   const emergencyContact = getVal('emergencyContact', 'Emergency Contact', 'Emergency Phone');
@@ -630,7 +691,7 @@ router.post('/bulk-upload', protect, upload.single('file'), async (req, res) => 
         return res.status(400).json({ status: false, message: 'The uploaded spreadsheet is empty.' });
       }
       const worksheet = workbook.Sheets[targetSheetName];
-      rows = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+      rows = parseWorksheetSmart(worksheet);
     } 
     // Support 2: JSON payload { students: [...] } or array [...]
     else if (req.body && (Array.isArray(req.body.students) || Array.isArray(req.body))) {

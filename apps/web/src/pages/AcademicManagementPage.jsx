@@ -475,7 +475,7 @@ export default function AcademicManagementPage() {
     setBulkClassBreakdown({});
 
     // Robust field normalizer for client-side preview
-    const cleanKey = (str) => String(str || '').toLowerCase().replace(/[\*\(\)\:\_\-\s\/\\\[\]]/g, '');
+    const cleanKey = (str) => String(str || '').toLowerCase().replace(/[\*\(\)\:\_\-\s\/\\\[\]\'\.]/g, '');
     const getVal = (rowObj, ...keys) => {
       const map = new Map();
       for (const [k, v] of Object.entries(rowObj || {})) {
@@ -509,17 +509,55 @@ export default function AcademicManagementPage() {
             targetSheetName = wb.SheetNames.find(s => !s.toLowerCase().includes('instruction')) || wb.SheetNames[0];
           }
           if (targetSheetName && wb.Sheets[targetSheetName]) {
-            const rawRows = XLSX.utils.sheet_to_json(wb.Sheets[targetSheetName], { defval: '' });
-            
+            const matrix = XLSX.utils.sheet_to_json(wb.Sheets[targetSheetName], { header: 1, defval: '' });
+            const HEADER_HINTS = [
+              'name', 'student', 'class', 'standard', 'grade', 'admission', 'adm',
+              'sats', 'father', 'mother', 'parent', 'phone', 'contact', 'mobile',
+              'gender', 'section', 'roll', 'combination', 'stream', 'address', 'dob'
+            ];
+            let bestRowIdx = 0;
+            let bestScore = -1;
+            for (let r = 0; r < Math.min(matrix.length, 15); r++) {
+              const rowArr = matrix[r];
+              if (!Array.isArray(rowArr)) continue;
+              let score = 0;
+              for (const cell of rowArr) {
+                const text = String(cell || '').trim().toLowerCase();
+                if (text && text.length <= 50 && HEADER_HINTS.some(h => text.includes(h))) score++;
+              }
+              if (score > bestScore) { bestScore = score; bestRowIdx = r; }
+            }
+            const headerIdx = bestScore >= 2 ? bestRowIdx : 0;
+            const rawHeaders = (matrix[headerIdx] || []).map((h, idx) => String(h || '').trim().replace(/\s+/g, ' ') || `__EMPTY_${idx}`);
+            const rawRows = [];
+            for (let r = headerIdx + 1; r < matrix.length; r++) {
+              const rowArr = matrix[r];
+              if (!Array.isArray(rowArr) || !rowArr.some(c => c !== undefined && c !== null && String(c).trim() !== '')) continue;
+              const obj = {};
+              rawHeaders.forEach((key, c) => {
+                if (!key.startsWith('__EMPTY')) obj[key] = rowArr[c] ?? '';
+              });
+              if (Object.keys(obj).length > 0) rawRows.push(obj);
+            }
+
+            const COMBO_STREAM_MAP = {
+              PCMB: 'Science', PCMC: 'Science', PCMCS: 'Science', PCME: 'Science', PCMS: 'Science', PCB: 'Science', PCM: 'Science',
+              CEBA: 'Commerce', CSBA: 'Commerce', SEBA: 'Commerce', HEBA: 'Commerce', MEBA: 'Commerce', PEBA: 'Commerce',
+              HEPS: 'Arts', HEPP: 'Arts', HEGS: 'Arts'
+            };
+
             const resolvePreviewStdSec = (row) => {
               let std = getVal(row, 'classStandard', 'standard', 'class', 'Class Standard', 'Grade') || 'Unspecified';
               const stream = getVal(row, 'stream', 'Stream', 'Stream (11th/12th)', 'Branch');
               const combo = getVal(row, 'combination', 'Combination', 'Subject Combination', 'Combination (PCMB/CEBA)').replace(/\s+/g, '').toUpperCase();
               let sec = getVal(row, 'section', 'Section', 'sec').toUpperCase();
-              if (stream && (std === '11' || std === '11th' || std === '12' || std === '12th')) {
+              let resolvedStream = stream ? (stream.toLowerCase().startsWith('sci') ? 'Science' : stream.toLowerCase().startsWith('comm') ? 'Commerce' : stream.toLowerCase().startsWith('art') ? 'Arts' : stream) : '';
+              if (!resolvedStream && combo && COMBO_STREAM_MAP[combo]) {
+                resolvedStream = COMBO_STREAM_MAP[combo];
+              }
+              if (resolvedStream && (std === '11' || std === '11th' || std === '12' || std === '12th')) {
                 const numStd = std.startsWith('11') ? '11th' : '12th';
-                const st = stream.toLowerCase().startsWith('sci') ? 'Science' : stream.toLowerCase().startsWith('comm') ? 'Commerce' : stream.toLowerCase().startsWith('art') ? 'Arts' : stream;
-                std = `${numStd} ${st}`;
+                std = `${numStd} ${resolvedStream}`;
               }
               if (combo) {
                 sec = !sec || sec === combo ? combo : `${combo}-${sec}`;
@@ -530,11 +568,11 @@ export default function AcademicManagementPage() {
             const previewRows = rawRows.slice(0, 5).map(row => {
               const { std, sec } = resolvePreviewStdSec(row);
               return {
-                name: getVal(row, 'studentName', 'name', 'student_name', 'Student Name', 'Full Name') || '—',
+                name: getVal(row, 'studentName', 'name', 'student_name', 'Student Name', 'Students Name', 'studentsname', 'Full Name') || '—',
                 standard: std,
                 section: sec,
                 rollNumber: getVal(row, 'rollNumber', 'roll_no', 'Roll No', 'Roll Number') || '—',
-                parentPhone: getVal(row, 'parentPhone', 'phone', 'contact', 'Mobile', 'Parent Mobile') || '—'
+                parentPhone: getVal(row, 'parentPhone', 'parents contact', 'parent contact', 'parentscontact', 'Parent Mobile', 'Parent Phone', 'Mobile', 'phone', 'contact') || '—'
               };
             });
             setBulkFilePreview(previewRows);
