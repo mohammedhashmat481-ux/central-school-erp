@@ -1,14 +1,14 @@
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: school_crm_postgres
+    container_name: nalanda_postgres
     restart: always
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: qelvora_school_crm
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - nalanda_postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
@@ -17,10 +17,10 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: school_crm_redis
+    container_name: nalanda_redis
     restart: always
     volumes:
-      - redis_data:/data
+      - nalanda_redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -31,7 +31,7 @@ services:
     build:
       context: ./services/ai
       dockerfile: Dockerfile
-    container_name: school_crm_ai
+    container_name: nalanda_ai
     restart: always
     environment:
       - PORT=5000
@@ -47,7 +47,7 @@ services:
     build:
       context: ./services/gateway
       dockerfile: Dockerfile
-    container_name: school_crm_gateway
+    container_name: nalanda_gateway
     restart: always
     environment:
       - PORT=8000
@@ -74,14 +74,14 @@ services:
     build:
       context: ./apps/web
       dockerfile: Dockerfile
-    container_name: school_crm_web
+    container_name: nalanda_web
     restart: always
     ports:
-      # Isolated non-conflicting internal loopback port
-      - "127.0.0.1:3850:80"
+      # Isolated non-conflicting internal loopback port for Nalanda
+      - "127.0.0.1:3950:80"
     depends_on:
       - gateway
 
 volumes:
-  postgres_data:
-  redis_data:
+  nalanda_postgres_data:
+  nalanda_redis_data:

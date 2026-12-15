@@ -61,11 +61,11 @@ if [ ! -f ".env" ]; then
     sed -i "s/super_secret_jwt_key_school_crm_platform_2026/$RANDOM_JWT/g" .env
 fi
 
-# 5. Build & Launch Qelvora School CRM isolated containers
-# Only touches school_crm containers — completely ignores any other Docker containers
-echo "🚀 Building and starting Qelvora School CRM containers..."
-$COMPOSE_CMD -f docker-compose.yml down --remove-orphans || true
-$COMPOSE_CMD -f docker-compose.yml up -d --build
+# 5. Build & Launch Nalanda Qelvora School CRM isolated containers
+# Only touches nalanda containers — completely ignores any other Docker containers
+echo "🚀 Building and starting Nalanda Qelvora School CRM containers..."
+$COMPOSE_CMD -p nalanda -f docker-compose.yml down --remove-orphans || true
+$COMPOSE_CMD -p nalanda -f docker-compose.yml up -d --build
 
 # 6. Wait for database and gateway to become healthy
 echo "⏳ Waiting for services to initialize..."
@@ -73,11 +73,11 @@ sleep 10
 
 # 7. Push Prisma schema & migrate
 echo "🔄 Synchronizing database tables with Prisma..."
-$COMPOSE_CMD -f docker-compose.yml exec -T gateway npx prisma db push --accept-data-loss
+$COMPOSE_CMD -p nalanda -f docker-compose.yml exec -T gateway npx prisma db push --accept-data-loss
 
-# 8. Seed demo data if database is fresh
-echo "🌱 Checking demo seed data..."
-$COMPOSE_CMD -f docker-compose.yml exec -T gateway node scripts/seedMasterDemoData.js || echo "Seed completed or skipped."
+# 8. Bootstrap fresh school (no demo data) if database is fresh
+echo "🌱 Bootstrapping fresh school account..."
+$COMPOSE_CMD -p nalanda -f docker-compose.yml exec -T gateway node scripts/seedFreshSchool.js || echo "Bootstrap completed or skipped."
 
 # 9. Configure Host Nginx (ISOLATED - does NOT touch any other sites)
 if [ -n "$DOMAIN" ]; then
@@ -92,7 +92,7 @@ server {
     client_max_body_size 50M;
 
     location / {
-        proxy_pass http://127.0.0.1:3850;
+        proxy_pass http://127.0.0.1:3950;
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection 'upgrade';
@@ -123,6 +123,6 @@ echo " 🌐 All other apps & databases remain untouched and running."
 if [ -n "$DOMAIN" ]; then
     echo " 🌍 Application URL: https://$DOMAIN"
 else
-    echo " 🌍 Application Port: http://127.0.0.1:3850"
+    echo " 🌍 Application Port: http://127.0.0.1:3950"
 fi
 echo "========================================================="

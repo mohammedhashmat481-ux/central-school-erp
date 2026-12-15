@@ -213,9 +213,9 @@ async function initRemoteDbIfNeeded() {
 
     const userCount = await prisma.user.count().catch(() => 0);
     if (userCount === 0) {
-      console.log('🌱 Database is empty. Automatically seeding demo data...');
-      execSync('node scripts/seedMasterDemoData.js', { stdio: 'inherit' });
-      console.log('✅ Master demo data successfully seeded!');
+      console.log('🌱 Database is empty. Bootstrapping fresh school account...');
+      execSync('node scripts/seedFreshSchool.js', { stdio: 'inherit' });
+      console.log('✅ Fresh school account bootstrapped!');
     }
   } catch (err) {
     console.warn('⚠️ Database auto-initialization skipped or failed:', err.message);
