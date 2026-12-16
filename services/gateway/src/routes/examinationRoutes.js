@@ -1279,6 +1279,44 @@ router.get('/report-cards', async (req, res) => {
   }
 });
 
+// Get active report card template
+router.get('/report-card-template', async (req, res) => {
+  try {
+    const settings = await prisma.schoolSettings.findFirst();
+    res.json({
+      status: true,
+      data: { reportCardTemplate: settings?.reportCardTemplate || 'teal-analytics' }
+    });
+  } catch (err) {
+    res.status(500).json({ status: false, message: err.message });
+  }
+});
+
+// Save active report card template for the school (Admin / Principal)
+router.put('/report-card-template', authorize('admin', 'principal'), async (req, res) => {
+  try {
+    const allowed = ['teal-analytics', 'maroon-sidebar', 'emerald-competency', 'navy-classic', 'plum-blush'];
+    const templateId = String(req.body?.templateId || '').trim();
+    if (!allowed.includes(templateId)) {
+      return res.status(400).json({ status: false, message: 'Invalid report card template ID.' });
+    }
+    const existing = await prisma.schoolSettings.findFirst();
+    if (existing) {
+      await prisma.schoolSettings.update({
+        where: { id: existing.id },
+        data: { reportCardTemplate: templateId }
+      });
+    } else {
+      await prisma.schoolSettings.create({
+        data: { reportCardTemplate: templateId }
+      });
+    }
+    res.json({ status: true, message: 'Report card design saved for school and parent portal.', data: { reportCardTemplate: templateId } });
+  } catch (err) {
+    res.status(500).json({ status: false, message: err.message });
+  }
+});
+
 // ─────────────────────────────────────────────────────────────
 // 8. CCE SKILLS & CCE TEST TYPES
 // ─────────────────────────────────────────────────────────────

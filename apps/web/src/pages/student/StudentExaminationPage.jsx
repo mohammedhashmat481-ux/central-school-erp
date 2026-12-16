@@ -3,6 +3,7 @@ import Sidebar from '../../components/ui/Sidebar';
 import { useAuth } from '../../context/AuthContext';
 import { getMyStudentMarks } from '../../services/authService';
 import { clearApiCache } from '../../services/api';
+import ReportCardRenderer from '../../components/examination/ReportCardTemplates';
 import {
   Award,
   RefreshCw,
@@ -1115,15 +1116,21 @@ export default function StudentExaminationPage() {
                       const exKey = exam.examNameId || exam.examName;
                       const isTarget = printingExamId === null ? null : printingExamId === exKey;
                       return (
-                        <ExamReportCard
+                        <ReportCardRenderer
                           key={exKey}
-                          exam={exam}
-                          studentInfo={studentInfo}
-                          schoolSettings={schoolSettings}
-                          evaluationMode={overallSummary?.evaluationMode}
+                          templateId={schoolSettings?.reportCardTemplate || 'teal-analytics'}
+                          school={schoolSettings || {}}
+                          student={studentInfo || {}}
+                          exam={{
+                            ...exam,
+                            totalObtained: exam.totalMarks,
+                            totalMax: exam.totalMaxMarks,
+                            calculatedGrade: exam.grade,
+                            rankRemark: exam.rank ? `Rank #${exam.rank}` : ''
+                          }}
                           cceGrades={cceGrades}
-                          isCompactPrintTarget={isTarget}
-                          onPrintSingle={handlePrintSingle}
+                          isPrintHidden={isTarget === false}
+                          onPrint={() => handlePrintSingle(exKey)}
                         />
                       );
                     })}

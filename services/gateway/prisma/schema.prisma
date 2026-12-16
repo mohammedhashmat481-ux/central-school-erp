@@ -424,6 +424,7 @@ model SchoolSettings {
   hours_per_year        Int      @default(1920)
   weekly_off            String   @default("Sunday")
   standardsConfig       Json     @default("[]")
+  reportCardTemplate    String   @default("teal-analytics")
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
 }

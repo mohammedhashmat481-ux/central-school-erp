@@ -918,6 +918,16 @@ export const getReportCardsData = async (params = {}) => {
   return response.data;
 };
 
+export const getReportCardTemplate = async () => {
+  const response = await api.get('/examination/report-card-template');
+  return response.data;
+};
+
+export const updateReportCardTemplate = async (templateId) => {
+  const response = await api.put('/examination/report-card-template', { templateId });
+  return response.data;
+};
+
 export const getCCESkills = async () => {
   const response = await api.get('/examination/cce-skills');
   return response.data;

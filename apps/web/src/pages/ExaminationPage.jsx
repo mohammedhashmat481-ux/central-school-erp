@@ -63,6 +63,8 @@ import {
   toggleExamLock,
   toggleExamPublish,
   getReportCardsData,
+  getReportCardTemplate,
+  updateReportCardTemplate,
   getCCESkills,
   createCCESkill,
   getCCETestTypes,
@@ -74,6 +76,7 @@ import {
   getClasses,
   saveGradeScale
 } from '../services/authService';
+import ReportCardRenderer, { REPORT_CARD_TEMPLATES } from '../components/examination/ReportCardTemplates';
 
 const ExaminationPage = () => {
   const { user } = useAuth();
@@ -761,15 +764,30 @@ const ExaminationPage = () => {
   const [isReportCardsLoading, setIsReportCardsLoading] = useState(false);
   const [selectedStudentCard, setSelectedStudentCard] = useState(null);
   const [cardSearch, setCardSearch] = useState('');
+  const [selectedTemplate, setSelectedTemplate] = useState('teal-analytics');
+  const [reportSchoolInfo, setReportSchoolInfo] = useState(null);
+  const [isSavingTemplate, setIsSavingTemplate] = useState(false);
 
   const loadReportCards = async () => {
     setIsReportCardsLoading(true);
     try {
-      const res = await getReportCardsData({
-        className: entryClass,
-        section: entrySection,
-        academicYear
-      });
+      const [res, tplRes] = await Promise.all([
+        getReportCardsData({
+          className: entryClass,
+          section: entrySection,
+          academicYear
+        }),
+        getReportCardTemplate().catch(() => null)
+      ]);
+      if (res?.data?.school) {
+        setReportSchoolInfo(res.data.school);
+        if (res.data.school.reportCardTemplate) {
+          setSelectedTemplate(res.data.school.reportCardTemplate);
+        }
+      }
+      if (tplRes?.data?.reportCardTemplate) {
+        setSelectedTemplate(tplRes.data.reportCardTemplate);
+      }
       if (res && (res.status || res.success)) {
         const cards = Array.isArray(res.data) 
           ? res.data 
@@ -805,6 +823,23 @@ const ExaminationPage = () => {
 
   const handlePrintReportCard = () => {
     window.print();
+  };
+
+  const handleSaveReportTemplate = async (tplId) => {
+    setSelectedTemplate(tplId);
+    setIsSavingTemplate(true);
+    try {
+      const res = await updateReportCardTemplate(tplId);
+      if (res?.status) {
+        toast.success('Report card design saved! Parents & students will see this design.');
+      } else {
+        toast.error(res?.message || 'Failed to save design');
+      }
+    } catch (err) {
+      toast.error(err?.response?.data?.message || 'Only Admin/Principal can save the school report card design');
+    } finally {
+      setIsSavingTemplate(false);
+    }
   };
 
   // ─────────────────────────────────────────────────────────────
@@ -1759,151 +1794,71 @@ const ExaminationPage = () => {
                   </div>
                 </div>
 
+                {/* 5-Design Report Card Selector */}
+                <div className="bg-slate-50/90 p-4 rounded-xl border border-slate-200 space-y-3 print:hidden">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-black text-slate-900 uppercase tracking-wider">Select Report Card Design (5 Templates)</h3>
+                      <p className="text-[11px] text-slate-500">Choose a design below and click Save — the exact same design with School Logo & Student Photo will appear in the Parent/Student Portal once published.</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isSavingTemplate}
+                      onClick={() => handleSaveReportTemplate(selectedTemplate)}
+                      className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition-all disabled:opacity-60 shrink-0 cursor-pointer"
+                    >
+                      {isSavingTemplate ? 'Saving...' : 'Save Design for School & Parents'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                    {REPORT_CARD_TEMPLATES.map((tpl) => {
+                      const active = selectedTemplate === tpl.id;
+                      return (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() => setSelectedTemplate(tpl.id)}
+                          className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                            active
+                              ? 'bg-white border-blue-700 shadow-sm ring-2 ring-blue-100'
+                              : 'bg-white/80 border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 mb-1.5">
+                            <span className="w-4 h-4 rounded-full border border-slate-300 shrink-0" style={{ backgroundColor: tpl.primary }} />
+                            <span className="w-4 h-4 rounded-full border border-slate-300 shrink-0" style={{ backgroundColor: tpl.accent }} />
+                            {active && <span className="ml-auto text-[10px] font-black text-blue-700 uppercase">Selected</span>}
+                          </div>
+                          <div className="text-xs font-black text-slate-900 leading-tight">{tpl.name}</div>
+                          <div className="text-[10px] text-slate-500 mt-1 line-clamp-2">{tpl.subtitle}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* OFFICIAL PRINTABLE MARKS CARD DESIGN */}
-                {selectedStudentCard && (
-                  <div className="p-8 bg-white border-2 border-slate-300 rounded-2xl shadow-md max-w-4xl mx-auto space-y-6 print:border-none print:shadow-none print:p-0">
-                    {/* School Header */}
-                    <div className="text-center border-b-2 border-blue-900 pb-4 space-y-1">
-                      <div className="flex items-center justify-center gap-3">
-                        <div className="w-12 h-12 bg-blue-900 text-white rounded-xl flex items-center justify-center font-black text-xl">
-                          Q
-                        </div>
-                        <div className="text-left">
-                          <h1 className="text-xl font-black text-blue-950 uppercase tracking-wide">
-                            QELVORA SCHOOL CRM
-                          </h1>
-                          <p className="text-[11px] font-bold text-slate-500">
-                            Affiliated to CBSE Board • School Code: 89432 • Academic Session: {academicYear}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="pt-2">
-                        <span className="px-4 py-1 rounded-full bg-blue-100 text-blue-950 font-black text-xs uppercase tracking-widest border border-blue-200">
-                          Comprehensive Student Assessment Report Card
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Student Info Grid */}
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
-                      <div>
-                        <span className="text-slate-500 font-bold block">Student Name:</span>
-                        <strong className="text-slate-900 text-sm">{selectedStudentCard.student.name}</strong>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 font-bold block">Admission / Roll No:</span>
-                        <strong className="text-slate-900">Roll #{selectedStudentCard.student.rollNo}</strong>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 font-bold block">Class & Section:</span>
-                        <strong className="text-slate-900">{selectedStudentCard.student.class} - {selectedStudentCard.student.section}</strong>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 font-bold block">Attendance:</span>
-                        <strong className="text-emerald-700">{selectedStudentCard.attendance || '96.5%'}</strong>
-                      </div>
-                    </div>
-
-                    {/* Marks Table */}
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left border-collapse text-xs border border-slate-300">
-                        <thead>
-                          <tr className="bg-blue-950 text-white uppercase text-[11px] font-black">
-                            <th className="p-2.5 border border-slate-300">Subject</th>
-                            <th className="p-2.5 text-center border border-slate-300">Max Marks</th>
-                            <th className="p-2.5 text-center border border-slate-300">Pass Marks</th>
-                            <th className="p-2.5 text-center border border-slate-300">Marks Obtained</th>
-                            <th className="p-2.5 text-center border border-slate-300">Grade</th>
-                            <th className="p-2.5 text-center border border-slate-300">Subject Result</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200 font-medium">
-                          {(selectedStudentCard.subjects || []).map((sub, idx) => (
-                            <tr key={idx} className="hover:bg-slate-50">
-                              <td className="p-2.5 border border-slate-300 font-bold text-slate-900">{sub.subject}</td>
-                              <td className="p-2.5 text-center border border-slate-300">{sub.maxMarks}</td>
-                              <td className="p-2.5 text-center border border-slate-300 text-slate-500">{sub.minMarks}</td>
-                              <td className="p-2.5 text-center border border-slate-300 font-black text-slate-900 text-sm">
-                                {sub.marksObtained}
-                              </td>
-                              <td className="p-2.5 text-center border border-slate-300 font-extrabold text-blue-900">
-                                {sub.grade}
-                              </td>
-                              <td className="p-2.5 text-center border border-slate-300">
-                                <span className={`px-2 py-0.5 rounded text-[10px] font-black ${
-                                  sub.result === 'PASS' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
-                                }`}>
-                                  {sub.result}
-                                </span>
-                              </td>
-                            </tr>
-                          ))}
-                          {/* Consolidated Total Row */}
-                          <tr className="bg-slate-100 font-black text-slate-900 border-t-2 border-slate-400">
-                            <td className="p-2.5 border border-slate-300">OVERALL TOTAL</td>
-                            <td className="p-2.5 text-center border border-slate-300">{selectedStudentCard.totalMax}</td>
-                            <td className="p-2.5 text-center border border-slate-300">—</td>
-                            <td className="p-2.5 text-center border border-slate-300 text-base text-blue-900">
-                              {selectedStudentCard.totalObtained}
-                            </td>
-                            <td className="p-2.5 text-center border border-slate-300 text-sm text-blue-900">
-                              {selectedStudentCard.calculatedGrade}
-                            </td>
-                            <td className="p-2.5 text-center border border-slate-300">
-                              <span className="px-2.5 py-0.5 rounded bg-emerald-600 text-white text-[11px] font-black">
-                                {selectedStudentCard.finalResult}
-                              </span>
-                            </td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {/* Summary Highlights */}
-                    <div className="grid grid-cols-3 gap-4 text-center p-4 bg-blue-50/50 rounded-xl border border-blue-200">
-                      <div>
-                        <span className="text-[11px] font-extrabold text-slate-600 uppercase">Percentage</span>
-                        <div className="text-xl font-black text-blue-950 mt-0.5">{selectedStudentCard.percentage}%</div>
-                      </div>
-                      <div>
-                        {selectedStudentCard.evaluationMode === 'GRADE_ONLY' || !selectedStudentCard.rank ? (
-                          <>
-                            <span className="text-[11px] font-extrabold text-emerald-700 uppercase">Evaluation Scheme</span>
-                            <div className="text-sm sm:text-base font-black text-emerald-800 mt-1">Grade-Based (Class ≤ 5)</div>
-                          </>
-                        ) : (
-                          <>
-                            <span className="text-[11px] font-extrabold text-slate-600 uppercase">Class Rank</span>
-                            <div className="text-xl font-black text-blue-950 mt-0.5">#{selectedStudentCard.rank} in Class</div>
-                          </>
-                        )}
-                      </div>
-                      <div>
-                        <span className="text-[11px] font-extrabold text-slate-600 uppercase">Performance Grade</span>
-                        <div className="text-xl font-black text-emerald-700 mt-0.5">{selectedStudentCard.calculatedGrade}</div>
-                      </div>
-                    </div>
-
-                    {/* Faculty Comments & Remarks */}
-                    <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-1">
-                      <span className="font-extrabold text-slate-700 uppercase text-[10px]">Class Teacher Remarks:</span>
-                      <p className="font-semibold text-slate-900 italic">
-                        "{selectedStudentCard.remarks || 'Exemplary academic focus and high analytical problem solving capacity. Keep up the brilliant performance!'}"
-                      </p>
-                    </div>
-
-                    {/* Signature Blocks */}
-                    <div className="grid grid-cols-3 gap-6 pt-12 text-center text-xs text-slate-700 font-bold border-t border-slate-300">
-                      <div>
-                        <div className="border-t border-dashed border-slate-400 pt-2">Class Teacher Signature</div>
-                      </div>
-                      <div>
-                        <div className="border-t border-dashed border-slate-400 pt-2">Examination In-Charge</div>
-                      </div>
-                      <div>
-                        <div className="border-t border-dashed border-slate-400 pt-2">Principal's Seal & Signature</div>
-                      </div>
-                    </div>
+                {selectedStudentCard ? (
+                  <div className="max-w-4xl mx-auto">
+                    <ReportCardRenderer
+                      templateId={selectedTemplate}
+                      school={reportSchoolInfo || {}}
+                      student={selectedStudentCard.student}
+                      exam={{
+                        examName: selectedStudentCard.subjects?.[0]?.examName || 'Term Assessment',
+                        academicYear,
+                        subjects: selectedStudentCard.subjects,
+                        totalObtained: selectedStudentCard.totalObtained,
+                        totalMax: selectedStudentCard.totalMax,
+                        percentage: selectedStudentCard.percentage,
+                        calculatedGrade: selectedStudentCard.calculatedGrade,
+                        rankRemark: selectedStudentCard.rankRemark
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <div className="p-10 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-xs text-slate-500">
+                    No students or marks found for Class {entryClass}-{entrySection}. Enter marks first to preview and print report cards.
                   </div>
                 )}
               </div>
