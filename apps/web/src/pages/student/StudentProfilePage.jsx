@@ -121,38 +121,7 @@ export default function StudentProfilePage() {
   if (!studentProfile.dob) missingFields.push('Date of Birth');
   if (!studentProfile.address) missingFields.push('Address');
 
-  const [academicHistory] = useState([
-    {
-      year: '2026-2027 (Current)',
-      term: 'Term 1 Mid-Term',
-      standard: 'Grade 5 - Section A',
-      score: '94.6%',
-      rank: '#2 in Class',
-      attendance: '98.2%',
-      conduct: 'Exemplary',
-      remarks: 'Outstanding analytical skills in STEM. Consistent classroom engagement.'
-    },
-    {
-      year: '2025-2026',
-      term: 'Annual Final Exam',
-      standard: 'Grade 4 - Section B',
-      score: '92.8%',
-      rank: '#3 in Class',
-      attendance: '96.5%',
-      conduct: 'Excellent',
-      remarks: 'Demonstrated superior creativity and strong teamwork in group science projects.'
-    },
-    {
-      year: '2024-2025',
-      term: 'Annual Final Exam',
-      standard: 'Grade 3 - Section A',
-      score: '91.2%',
-      rank: '#4 in Class',
-      attendance: '97.0%',
-      conduct: 'Very Good',
-      remarks: 'Fast learner with enthusiastic reading habits and high mathematical curiosity.'
-    }
-  ]);
+  const [academicHistory] = useState([]);
 
   // Edit Modals
   const [showEditStudentModal, setShowEditStudentModal] = useState(false);
@@ -426,12 +395,18 @@ export default function StudentProfilePage() {
                       <Award className="w-3.5 h-3.5 text-amber-500" />
                       <span>Academic History</span>
                     </h4>
-                    <span className="text-[10px] font-bold text-indigo-900 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200">
-                      Overall 94.6%
-                    </span>
+                    {academicHistory.length > 0 && (
+                      <span className="text-[10px] font-bold text-indigo-900 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200">
+                        {academicHistory[0].score}
+                      </span>
+                    )}
                   </div>
                   <div className="space-y-2">
-                    {academicHistory.map((rec, idx) => (
+                    {academicHistory.length === 0 ? (
+                      <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-[11px] text-slate-500 text-center">
+                        No academic history records published yet.
+                      </div>
+                    ) : academicHistory.map((rec, idx) => (
                       <div key={idx} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
                         <div className="flex items-center justify-between font-bold text-slate-900">
                           <span>{rec.year}</span>
@@ -581,7 +556,7 @@ export default function StudentProfilePage() {
                     <span>Parent Communication & Safety Guidelines</span>
                   </h4>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    All notifications regarding school events, examinations, fee payment reminders, and campus dismissal clearances are dispatched directly to the primary verified phone number (+91 98765 11111) via automated SMS and mobile app push alerts.
+                    All notifications regarding school events, examinations, fee payment reminders, and campus dismissal clearances are dispatched directly to the primary verified phone number ({studentProfile.parentPhone || 'not yet registered'}) via automated SMS and mobile app push alerts.
                   </p>
                 </div>
 

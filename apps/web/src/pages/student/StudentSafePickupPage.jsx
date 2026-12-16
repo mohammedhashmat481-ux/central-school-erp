@@ -22,65 +22,40 @@ import {
 
 export default function StudentSafePickupPage() {
   const { user } = useAuth();
-  const studentName = user?.name || 'Aarav Sharma';
+  const studentName = user?.name || 'Student';
 
   // Live campus exit status
   const [departureStatus, setDepartureStatus] = useState({
     hasDeparted: false,
-    departureTime: 'Pending Dismissal (Expected 03:45 PM)',
-    exitGate: 'Main Gate 1',
-    collectorName: 'Ramesh Kumar',
-    collectorRelation: 'Family Driver',
-    collectorPhoto: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-    releasedByTeacher: 'Mrs. Ananya Sen (Class Teacher)',
-    vehicleNo: 'KA-01-AB-1234',
-    transitStatus: 'En-route to Home Address (ETA 15 Mins)',
-    gpsLocation: '12.9716° N, 77.5946° E (School Main Gate Radius)'
+    departureTime: 'On Campus',
+    exitGate: 'Main Gate',
+    collectorName: 'Not Assigned',
+    collectorRelation: '-',
+    collectorPhoto: '',
+    releasedByTeacher: 'Pending',
+    vehicleNo: '-',
+    transitStatus: 'Waiting for Dismissal',
+    gpsLocation: 'Campus Main Gate'
   });
 
   // Pickup Request Option: 'mom' | 'dad' | 'others'
   const [pickupRequestOption, setPickupRequestOption] = useState('mom');
 
   const [momProfile] = useState({
-    name: 'Sunita Sharma',
+    name: user?.motherName || 'Mother / Primary Guardian',
     relation: 'Mother / Primary Guardian',
-    phone: '+91 98765 11111',
-    photo: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=200&auto=format&fit=crop&q=80'
+    phone: user?.parentPhone || 'Not Registered',
+    photo: ''
   });
 
   const [dadProfile] = useState({
-    name: 'Rajesh Sharma',
+    name: user?.fatherName || 'Father / Secondary Guardian',
     relation: 'Father / Secondary Guardian',
-    phone: '+91 98765 22222',
-    photo: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=200&auto=format&fit=crop&q=80'
+    phone: user?.parentPhone || 'Not Registered',
+    photo: ''
   });
 
-  const [assignedOthersList, setAssignedOthersList] = useState([
-    {
-      id: 101,
-      name: 'Ramesh Kumar',
-      relation: 'Family Driver',
-      phone: '+91 98765 43210',
-      idType: 'Aadhaar Card',
-      idNumber: 'XXXX-XXXX-1234',
-      vehicleNo: 'KA-01-AB-1234',
-      photo: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-      idProofDoc: 'Uploaded & Verified (Driver License)',
-      status: 'Active Pass'
-    },
-    {
-      id: 102,
-      name: 'Sunita Patel',
-      relation: 'Maternal Aunt',
-      phone: '+91 98123 45678',
-      idType: 'Passport',
-      idNumber: 'P-9812409',
-      vehicleNo: 'KA-03-MN-5678',
-      photo: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150&auto=format&fit=crop&q=80',
-      idProofDoc: 'Uploaded & Verified (Passport Copy)',
-      status: 'Active Pass'
-    }
-  ]);
+  const [assignedOthersList, setAssignedOthersList] = useState([]);
 
   // Modal for new delegation
   const [showAssignModal, setShowAssignModal] = useState(false);

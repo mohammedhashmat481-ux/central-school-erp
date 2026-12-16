@@ -30,71 +30,47 @@ export default function StudentFeesPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [showPayModal, setShowPayModal] = useState(false);
 
-  const studentName = user?.name || 'Aarav Sharma';
-  const studentId = user?.studentDbId || user?.studentId || user?.id || 'STU-2026-8941';
+  const studentName = user?.name || 'Student';
+  const studentId = user?.studentDbId || user?.studentId || user?.id || '';
 
   const loadFees = async () => {
+    if (!studentId) return;
     setIsLoading(true);
     try {
       const res = await getCollectionStudentDetails(studentId);
       if (res && res.success && res.data) {
         setFeeData(res.data);
       } else {
-        // Fallback default state for demo / student viewing
         setFeeData({
           student: {
             name: studentName,
-            studentId: studentId,
-            standard: '5th',
-            section: 'A',
-            rollNumber: '24',
-            quotaName: 'General Category',
-            annualPayable: 48500,
-            totalPaid: 36000,
-            totalDue: 12500,
+            studentId,
+            standard: user?.standard || '-',
+            section: user?.section || '-',
+            annualPayable: 0,
+            totalPaid: 0,
+            totalDue: 0,
             previousYearBalance: 0
           },
-          structure: {
-            items: [
-              { headName: 'Tuition Fee (Term 1 & 2)', frequency: 'Term', amount: 24000, status: 'Paid', dueDate: '15 Jul 2026' },
-              { headName: 'Computer & Science Lab Fee', frequency: 'Annual', amount: 8000, status: 'Paid', dueDate: '15 Jul 2026' },
-              { headName: 'Smart Classroom & AI Tech Fee', frequency: 'Annual', amount: 4000, status: 'Paid', dueDate: '15 Aug 2026' },
-              { headName: 'Tuition Fee (Term 3)', frequency: 'Term', amount: 12500, status: 'Due', dueDate: '15 Nov 2026' }
-            ]
-          },
-          receipts: [
-            { id: 'REC-2026-1049', receiptNumber: 'RCP/26/1049', paymentDate: '12 Jul 2026', paidAmount: 32000, paymentMode: 'Online NetBanking', status: 'Active' },
-            { id: 'REC-2026-1288', receiptNumber: 'RCP/26/1288', paymentDate: '14 Aug 2026', paidAmount: 4000, paymentMode: 'UPI / QR', status: 'Active' }
-          ]
+          structure: { items: [] },
+          receipts: []
         });
       }
     } catch (err) {
-      console.warn('Could not load online fees, using cached profile:', err);
+      console.warn('Could not load online fees:', err);
       setFeeData({
         student: {
           name: studentName,
-          studentId: studentId,
-          standard: '5th',
-          section: 'A',
-          rollNumber: '24',
-          quotaName: 'General Category',
-          annualPayable: 48500,
-          totalPaid: 36000,
-          totalDue: 12500,
+          studentId,
+          standard: user?.standard || '-',
+          section: user?.section || '-',
+          annualPayable: 0,
+          totalPaid: 0,
+          totalDue: 0,
           previousYearBalance: 0
         },
-        structure: {
-          items: [
-            { headName: 'Tuition Fee (Term 1 & 2)', frequency: 'Term', amount: 24000, status: 'Paid', dueDate: '15 Jul 2026' },
-            { headName: 'Computer & Science Lab Fee', frequency: 'Annual', amount: 8000, status: 'Paid', dueDate: '15 Jul 2026' },
-            { headName: 'Smart Classroom & AI Tech Fee', frequency: 'Annual', amount: 4000, status: 'Paid', dueDate: '15 Aug 2026' },
-            { headName: 'Tuition Fee (Term 3)', frequency: 'Term', amount: 12500, status: 'Due', dueDate: '15 Nov 2026' }
-          ]
-        },
-        receipts: [
-          { id: 'REC-2026-1049', receiptNumber: 'RCP/26/1049', paymentDate: '12 Jul 2026', paidAmount: 32000, paymentMode: 'Online NetBanking', status: 'Active' },
-          { id: 'REC-2026-1288', receiptNumber: 'RCP/26/1288', paymentDate: '14 Aug 2026', paidAmount: 4000, paymentMode: 'UPI / QR', status: 'Active' }
-        ]
+        structure: { items: [] },
+        receipts: []
       });
     } finally {
       setIsLoading(false);
@@ -103,16 +79,16 @@ export default function StudentFeesPage() {
 
   useEffect(() => {
     loadFees();
-  }, []);
+  }, [studentId]);
 
   const student = feeData?.student || {
     name: studentName,
-    studentId: studentId,
-    standard: '5th',
-    section: 'A',
-    annualPayable: 48500,
-    totalPaid: 36000,
-    totalDue: 12500
+    studentId,
+    standard: user?.standard || '-',
+    section: user?.section || '-',
+    annualPayable: 0,
+    totalPaid: 0,
+    totalDue: 0
   };
 
   const receipts = feeData?.receipts || [];
@@ -207,7 +183,11 @@ export default function StudentFeesPage() {
                 </div>
 
                 <div className="space-y-3">
-                  {items.map((it, idx) => {
+                  {items.length === 0 ? (
+                    <div className="text-center py-8 px-4 bg-slate-50 rounded-2xl border border-dashed border-slate-200 text-xs text-slate-500">
+                      No fee structure assigned yet for Grade {student.standard}-{student.section}.
+                    </div>
+                  ) : items.map((it, idx) => {
                     const isPaid = it.status === 'Paid' || (Number(student.totalDue || 0) === 0);
                     return (
                       <div
