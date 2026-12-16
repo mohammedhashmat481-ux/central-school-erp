@@ -4,64 +4,7 @@ import { prisma } from '../db/prisma.js';
 
 const router = express.Router();
 
-let DEMO_LEAVE_REQUESTS = [
-  {
-    _id: "l1",
-    id: "l1",
-    teacherId: "e2238591-ed64-4ed7-a5b2-40ccae4d1149",
-    teacherName: "Priya Patel",
-    teacher: {
-      _id: "e2238591-ed64-4ed7-a5b2-40ccae4d1149",
-      id: "e2238591-ed64-4ed7-a5b2-40ccae4d1149",
-      name: "Priya Patel",
-      employeeId: "EMP002"
-    },
-    leaveDate: "2026-09-30",
-    reason: "Medical Appointment",
-    status: "Pending",
-    createdAt: "2026-09-28T10:00:00.000Z"
-  },
-  {
-    _id: "l2",
-    id: "l2",
-    teacherId: "0010dacb-76ce-4704-9cf6-43e158a401f7",
-    teacherName: "Dr. Rajesh Sharma",
-    teacher: {
-      _id: "0010dacb-76ce-4704-9cf6-43e158a401f7",
-      id: "0010dacb-76ce-4704-9cf6-43e158a401f7",
-      name: "Dr. Rajesh Sharma",
-      employeeId: "EMP001"
-    },
-    leaveDate: "2026-09-24",
-    reason: "Academic Conference & Curriculum Seminar",
-    status: "Approved",
-    substitutes: [
-      { period: 1, substituteName: "Ananya Sen", subject: "Mathematics" }
-    ],
-    createdAt: "2026-09-22T08:30:00.000Z",
-    processedAt: "2026-09-22T14:00:00.000Z"
-  },
-  {
-    _id: "l3",
-    id: "l3",
-    teacherId: "e3d8451a-b2f3-4b5f-99bd-3ffab0b51e03",
-    teacherName: "Sneha Reddy",
-    teacher: {
-      _id: "e3d8451a-b2f3-4b5f-99bd-3ffab0b51e03",
-      id: "e3d8451a-b2f3-4b5f-99bd-3ffab0b51e03",
-      name: "Sneha Reddy",
-      employeeId: "EMP005"
-    },
-    leaveDate: "2026-09-18",
-    reason: "Personal Family Event",
-    status: "Approved",
-    substitutes: [
-      { period: 2, substituteName: "Vikram Singh", subject: "English" }
-    ],
-    createdAt: "2026-09-15T09:15:00.000Z",
-    processedAt: "2026-09-15T11:45:00.000Z"
-  }
-];
+const DEMO_LEAVE_REQUESTS = [];
 
 // GET /api/leaves/requests & /api/leaves/my-requests
 // GET /api/leaves & /api/leaves/requests
@@ -96,32 +39,9 @@ router.get(['/requests', '/'], protect, async (req, res) => {
       };
     });
 
-    const enrichedDemo = DEMO_LEAVE_REQUESTS.map(l => {
-      const dbTeacher = teacherMap.get(l.teacherId) || teacherByName.get((l.teacherName || '').toLowerCase().trim());
-      const name = dbTeacher?.name || l.teacherName || l.teacher?.name || 'Faculty Member';
-      return {
-        ...l,
-        teacherName: name,
-        teacher: {
-          _id: l.teacherId,
-          id: l.teacherId,
-          name,
-          employeeId: dbTeacher?.employeeId || l.teacher?.employeeId || ''
-        }
-      };
-    });
-
-    // Merge DB leaves and Demo leaves without duplicate IDs
-    const combined = [...formattedDbLeaves];
-    enrichedDemo.forEach(d => {
-      if (!combined.some(c => c.id === d.id || c.teacherName === d.teacherName && c.leaveDate === d.leaveDate)) {
-        combined.push(d);
-      }
-    });
-
-    res.json({ status: true, data: combined });
+    res.json({ status: true, data: formattedDbLeaves });
   } catch (err) {
-    res.json({ status: true, data: DEMO_LEAVE_REQUESTS });
+    res.json({ status: true, data: [] });
   }
 });
 

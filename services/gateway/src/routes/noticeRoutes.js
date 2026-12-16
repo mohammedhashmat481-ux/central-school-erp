@@ -18,16 +18,11 @@ router.get('/', protect, async (req, res) => {
         { recipientRole: 'all' }
       ];
 
-      if (roleLower === 'teacher' || roleLower === 'educator') {
-        orList.push({ recipientRole: 'TEACHER' });
-        orList.push({ recipientRole: 'teacher' });
+      if (roleLower.includes('teacher') || roleLower.includes('educator') || roleLower.includes('faculty')) {
+        orList.push({ recipientRole: { in: ['TEACHER', 'teacher'] }, recipientId: '' });
         if (user.teacherId) orList.push({ recipientId: user.teacherId });
         if (user.id) orList.push({ recipientId: user.id });
       } else if (roleLower === 'student' || roleLower === 'parent') {
-        orList.push({ recipientRole: 'STUDENT' }, { recipientRole: 'student' });
-        if (roleLower === 'parent') {
-          orList.push({ recipientRole: 'PARENT' }, { recipientRole: 'parent' });
-        }
         const userEmail = (user?.email || '').toLowerCase();
         const linkedStudent = await prisma.student.findFirst({
           where: {
@@ -36,12 +31,18 @@ router.get('/', protect, async (req, res) => {
               ...(userEmail ? [{ email: { equals: userEmail, mode: 'insensitive' } }, { parentEmail: { equals: userEmail, mode: 'insensitive' } }] : [])
             ]
           },
-          select: { standard: true }
+          select: { id: true, standard: true }
         }).catch(() => null);
         const stuStd = user.standard || linkedStudent?.standard;
-        if (stuStd) {
-          orList.push({ targetStandard: stuStd });
+        orList.push({ recipientRole: { in: ['STUDENT', 'student'] }, recipientId: '', targetStandard: '' });
+        if (roleLower === 'parent') {
+          orList.push({ recipientRole: { in: ['PARENT', 'parent'] }, recipientId: '', targetStandard: '' });
         }
+        if (stuStd) {
+          orList.push({ targetStandard: stuStd, recipientId: '' });
+        }
+        if (user.id) orList.push({ recipientId: user.id });
+        if (linkedStudent?.id) orList.push({ recipientId: linkedStudent.id });
       }
 
       where = { OR: orList };

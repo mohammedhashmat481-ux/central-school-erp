@@ -853,18 +853,37 @@ router.post('/', canManageParents, async (req, res) => {
       }
     });
 
-    // Also mirror to Notification table so the header bell icon updates for students/parents
-    await prisma.notification.create({
-      data: {
-        title: String(title).trim(),
-        message: String(message).trim(),
-        recipientRole: normTargetType === 'ALL' ? 'ALL' : 'STUDENT',
-        targetStandard: resolvedStandard,
-        targetSection: resolvedSection,
-        senderName: req.user?.name || 'Principal',
-        priority: String(priority || 'NORMAL').toUpperCase()
+    // Also mirror to Notification table so the header bell icon updates for the exact targeted recipients
+    if (normTargetType === 'STUDENT' && resolvedStudentIds.length > 0) {
+      const stuUsers = await prisma.student.findMany({
+        where: { id: { in: resolvedStudentIds } },
+        select: { id: true, userId: true }
+      }).catch(() => []);
+      for (const su of stuUsers) {
+        await prisma.notification.create({
+          data: {
+            title: String(title).trim(),
+            message: String(message).trim(),
+            recipientRole: 'STUDENT',
+            recipientId: su.userId || su.id,
+            senderName: req.user?.name || 'Principal',
+            priority: String(priority || 'NORMAL').toUpperCase()
+          }
+        }).catch(() => {});
       }
-    }).catch(() => {});
+    } else {
+      await prisma.notification.create({
+        data: {
+          title: String(title).trim(),
+          message: String(message).trim(),
+          recipientRole: normTargetType === 'ALL' ? 'ALL' : 'STUDENT',
+          targetStandard: resolvedStandard,
+          targetSection: resolvedSection,
+          senderName: req.user?.name || 'Principal',
+          priority: String(priority || 'NORMAL').toUpperCase()
+        }
+      }).catch(() => {});
+    }
 
     res.status(201).json({
       status: true,

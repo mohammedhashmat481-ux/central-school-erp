@@ -308,52 +308,7 @@ async function getAllStaffAndEmployees(month = 10, year = 2026) {
     console.error('Error fetching database attendance employees:', err);
   }
 
-  // 4. Merge FACULTY_STAFF_RECORDS
-  for (const rec of FACULTY_STAFF_RECORDS) {
-    const recId = (rec.employee_id || '').toLowerCase();
-    const recName = (rec.name || '').toLowerCase();
-    const existing = list.find(e => 
-      e.employee_id.toLowerCase() === recId || 
-      e.name.toLowerCase() === recName
-    );
-
-    if (existing) {
-      existing.employee_id = existing.employee_id || rec.employee_id;
-      existing.department = rec.department || existing.department;
-      existing.designation = rec.designation || existing.designation;
-      existing.days_present = rec.present_days;
-      existing.days_absent = rec.absent_days;
-      existing.total_hours = rec.total_hours;
-      existing.target_hours = rec.target_hours || defaultTargetHours;
-      existing.overtime_hours = rec.overtime_hours;
-      existing.deficit_hours = rec.deficit_hours;
-      existing.total_late = rec.total_late;
-      existing.total_early = rec.total_early;
-      existing.in_time = rec.in_time;
-      existing.out_time = rec.out_time;
-    } else {
-      list.push({
-        id: rec.employee_id,
-        employee_id: rec.employee_id,
-        name: rec.name,
-        email: `${recId}@qelvora.in`,
-        department: rec.department,
-        designation: rec.designation,
-        role: rec.department,
-        days_present: rec.present_days,
-        days_absent: rec.absent_days,
-        total_hours: rec.total_hours,
-        target_hours: defaultTargetHours,
-        overtime_hours: rec.overtime_hours,
-        deficit_hours: rec.deficit_hours,
-        total_late: rec.total_late,
-        total_early: rec.total_early,
-        in_time: rec.in_time,
-        out_time: rec.out_time,
-        status: rec.status || 'In Office'
-      });
-    }
-  }
+  // Only real database teachers, non-teaching staff, and staff/admin users are included.
 
   // Dynamically recalculate totals taking saved overrides into account
   for (const emp of list) {

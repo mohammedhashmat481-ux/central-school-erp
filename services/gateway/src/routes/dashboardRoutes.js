@@ -353,34 +353,49 @@ router.get('/admin', protect, async (req, res) => {
       timeSlot: tp.timeSlot
     }));
 
-    // Query today's teacher attendance & session logs for real stats
+    // Query today's teacher attendance, session logs, leaves, and staff users for real stats
     const todayStr = new Date().toISOString().split('T')[0];
-    const [todayTeacherAtt, activeSessions, pendingLeaves] = await Promise.all([
+    const [todayTeacherAtt, activeSessions, approvedLeaves, staffUsers] = await Promise.all([
       prisma.teacherAttendance.findMany({ where: { date: todayStr } }).catch(() => []),
       prisma.classSession.findMany({ where: { status: { in: ['in-progress', 'active', 'completed'] } } }).catch(() => []),
-      prisma.leaveRequest.findMany({ where: { status: 'Pending' } }).catch(() => [])
+      prisma.leaveRequest.findMany({ where: { status: 'Approved' } }).catch(() => []),
+      prisma.user.findMany({
+        where: { role: { notIn: ['student', 'parent'] } },
+        select: { id: true, name: true, email: true, role: true }
+      }).catch(() => [])
     ]);
+
+    // Include teacher-role User accounts not yet in Teacher table
+    const teacherEmailSet = new Set(teachers.map(t => (t.email || '').toLowerCase()).filter(Boolean));
+    const extraTeacherUsers = staffUsers.filter(u => {
+      const r = (u.role || '').toLowerCase();
+      const isFaculty = r.includes('teacher') || r.includes('educator') || r.includes('faculty');
+      return isFaculty && u.email && !teacherEmailSet.has(u.email.toLowerCase());
+    }).map(u => ({ id: u.id, name: u.name, email: u.email, role: u.role }));
+    const mergedTeachers = [...teachers, ...extraTeacherUsers];
 
     const presentCount = todayTeacherAtt.filter(a => a.status === 'Present').length;
     const leaveCount = todayTeacherAtt.filter(a => a.status === 'Leave' || a.status === 'Absent').length;
-    const effectivePresent = presentCount > 0 ? presentCount : Math.max(1, teachers.length - (leaveCount || 1));
-    const effectiveAbsent = leaveCount > 0 ? leaveCount : Math.max(0, teachers.length - effectivePresent);
-    const loggedInCount = activeSessions.length > 0 ? activeSessions.length : Math.max(1, Math.min(classes.length, 6));
+    const effectivePresent = presentCount;
+    const effectiveAbsent = leaveCount;
+    const loggedInCount = activeSessions.length;
+    const substituteCount = approvedLeaves.length;
 
     const statsObj = {
-      totalTeachers: teachers.length,
+      totalTeachers: mergedTeachers.length,
+      totalStaff: staffUsers.length,
       presentTeachers: effectivePresent,
       absentTeachers: effectiveAbsent,
       greenClasses: loggedInCount,
       redClasses: Math.max(0, classes.length - loggedInCount),
-      goldClasses: pendingLeaves.length > 0 ? 1 : 0
+      goldClasses: substituteCount
     };
 
     const payload = {
       status: true,
       data: {
         allClasses: formatLegacyId(classes),
-        allTeachers: formatLegacyId(teachers),
+        allTeachers: formatLegacyId(mergedTeachers),
         allSubjects: formatLegacyId(subjects),
         allMappings: formatLegacyId(mappings),
         weeklyTimetable,
@@ -388,12 +403,13 @@ router.get('/admin', protect, async (req, res) => {
         currentPeriod,
         todayAttendances: todayTeacherAtt,
         populatedSessions: activeSessions,
-        totalTeachers: teachers.length,
+        totalTeachers: mergedTeachers.length,
+        totalStaff: staffUsers.length,
         presentTeachers: effectivePresent,
         absentTeachers: effectiveAbsent,
         loggedInClasses: loggedInCount,
         missedClasses: Math.max(0, classes.length - loggedInCount),
-        substituteArranged: pendingLeaves.length > 0 ? 1 : 0,
+        substituteArranged: substituteCount,
         stats: statsObj,
         liveFeed
       }

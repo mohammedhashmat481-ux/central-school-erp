@@ -2759,7 +2759,7 @@ Office of the Principal / Academic Administration`
                   </div>
                 </div>
                 <div className="flex items-baseline justify-between mt-1">
-                  <span className="text-2xl sm:text-3xl font-black text-blue-950">{adminData.allTeachers?.length || adminData.stats?.totalTeachers || 6}</span>
+                  <span className="text-2xl sm:text-3xl font-black text-blue-950">{adminData.allTeachers?.length ?? adminData.stats?.totalTeachers ?? 0}</span>
                   <button 
                     type="button"
                     onClick={(e) => { e.stopPropagation(); setActiveCardModal('total_teachers'); }}
@@ -2770,7 +2770,7 @@ Office of the Principal / Academic Administration`
                 </div>
                 <div className="mt-2 pt-2 border-t border-blue-100 flex items-center justify-between text-[10px] text-blue-700 font-medium">
                   <span>Academic Faculty</span>
-                  <span className="bg-blue-50 px-1.5 py-0.2 rounded font-mono font-bold text-blue-800">15 Staff</span>
+                  <span className="bg-blue-50 px-1.5 py-0.2 rounded font-mono font-bold text-blue-800">{adminData.stats?.totalStaff ?? adminData.allTeachers?.length ?? 0} Staff</span>
                 </div>
               </div>
 
@@ -2786,7 +2786,7 @@ Office of the Principal / Academic Administration`
                   </div>
                 </div>
                 <div className="flex items-baseline justify-between mt-1">
-                  <span className="text-2xl sm:text-3xl font-black text-emerald-900">{adminData.stats?.presentTeachers || 5}</span>
+                  <span className="text-2xl sm:text-3xl font-black text-emerald-900">{adminData.stats?.presentTeachers ?? 0}</span>
                   <button 
                     type="button"
                     onClick={(e) => { e.stopPropagation(); setActiveCardModal('present_teachers'); }}
@@ -2813,7 +2813,7 @@ Office of the Principal / Academic Administration`
                   </div>
                 </div>
                 <div className="flex items-baseline justify-between mt-1">
-                  <span className="text-2xl sm:text-3xl font-black text-rose-900">{adminData.stats?.absentTeachers !== undefined ? adminData.stats?.absentTeachers : 1}</span>
+                  <span className="text-2xl sm:text-3xl font-black text-rose-900">{adminData.stats?.absentTeachers ?? 0}</span>
                   <button 
                     type="button"
                     onClick={(e) => { e.stopPropagation(); setActiveCardModal('absent_teachers'); }}
@@ -2840,7 +2840,7 @@ Office of the Principal / Academic Administration`
                   </div>
                 </div>
                 <div className="flex items-baseline justify-between mt-1">
-                  <span className="text-2xl sm:text-3xl font-black text-sky-950">{adminData.stats?.greenClasses || 5}</span>
+                  <span className="text-2xl sm:text-3xl font-black text-sky-950">{adminData.stats?.greenClasses ?? 0}</span>
                   <button 
                     type="button"
                     onClick={(e) => { e.stopPropagation(); setActiveCardModal('logged_in_classes'); }}
@@ -2867,7 +2867,7 @@ Office of the Principal / Academic Administration`
                   </div>
                 </div>
                 <div className="flex items-baseline justify-between mt-1">
-                  <span className="text-2xl sm:text-3xl font-black text-amber-950">{adminData.stats?.redClasses || 9}</span>
+                  <span className="text-2xl sm:text-3xl font-black text-amber-950">{adminData.stats?.redClasses ?? 0}</span>
                   <button 
                     type="button"
                     onClick={(e) => { e.stopPropagation(); setActiveCardModal('missed_classes'); }}
@@ -2894,7 +2894,7 @@ Office of the Principal / Academic Administration`
                   </div>
                 </div>
                 <div className="flex items-baseline justify-between mt-1">
-                  <span className="text-2xl sm:text-3xl font-black text-purple-950">{adminData.stats?.goldClasses || 1}</span>
+                  <span className="text-2xl sm:text-3xl font-black text-purple-950">{adminData.stats?.goldClasses ?? 0}</span>
                   <button 
                     type="button"
                     onClick={(e) => { e.stopPropagation(); setActiveCardModal('substitute_arranged'); }}
@@ -5027,7 +5027,7 @@ Office of the Principal / Academic Administration`
                 </h3>
                 <p className="text-xs text-stone-500 mt-0.5">
                   {activeCardModal === 'total_teachers' 
-                    ? 'Showing all 6 Teaching Faculty members assigned to academic curriculum (15 total institutional staff on campus).'
+                    ? `Showing ${adminData?.allTeachers?.length ?? 0} Teaching Faculty members (${adminData?.stats?.totalStaff ?? adminData?.allTeachers?.length ?? 0} total institutional staff on campus).`
                     : 'Detailed breakdown of live institutional attendance and period status.'}
                 </p>
               </div>
@@ -5089,7 +5089,7 @@ Office of the Principal / Academic Administration`
                 const dbPresent = (adminData?.todayAttendances || []).filter(a => a.status === 'Present');
 
                 // Priority 3: fallback mapped from all registered teaching faculty (matches the 5 present count)
-                const targetCount = adminData?.stats?.presentTeachers || 5;
+                const targetCount = adminData?.stats?.presentTeachers ?? 0;
                 const fallbackPresent = (adminData?.allTeachers || []).slice(0, targetCount).map((t, idx) => ({
                   name: t.name,
                   employee_id: t.employeeId || `EMP00${idx + 1}`,
