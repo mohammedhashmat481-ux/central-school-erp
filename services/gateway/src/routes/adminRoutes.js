@@ -310,8 +310,8 @@ router.get('/auth/admin/employees', async (req, res) => {
           skip_location: !!u.skip_location,
           is_enabled: u.isActive !== false,
           is_super_admin: isSuper,
-          plain_password: u.plain_password || 'qelvora123',
-          password: u.plain_password || 'qelvora123',
+          plain_password: u.plain_password || '',
+          password: u.plain_password || '',
           userId: u.id,
           isClassTeacher: false,
           teacherType: 'Staff',
@@ -374,8 +374,8 @@ router.get('/auth/admin/employees', async (req, res) => {
         skip_location: true,
         is_enabled: true,
         is_super_admin: false,
-        plain_password: nt.plain_password || 'qelvora123',
-        password: nt.plain_password || 'qelvora123'
+        plain_password: nt.plain_password || '',
+        password: nt.plain_password || ''
       });
     }
 
@@ -413,7 +413,7 @@ router.put('/auth/admin/employee/:id/settings', async (req, res) => {
       }
       if (payload.role) emp.role = payload.role;
     } else {
-      emp = { _id: id, id, plain_password: newPwd || 'qelvora123', password: newPwd || 'qelvora123', ...payload };
+      emp = { _id: id, id, plain_password: newPwd || '', password: newPwd || '', ...payload };
       DEMO_EMPLOYEES.push(emp);
     }
 

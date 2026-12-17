@@ -2805,7 +2805,7 @@ Office of the Principal / Academic Administration`
       isActive: emp.is_enabled !== false,
       primary_subject: emp.primary_subject || '',
       secondary_subject: emp.secondary_subject || '',
-      password: emp.plain_password || emp.password || 'qelvora123'
+      password: emp.plain_password || emp.password || ''
     });
     setIsEditModalOpen(true);
   };
@@ -10770,7 +10770,7 @@ Office of the Principal / Academic Administration`
                   </button>
                 </div>
                 <p className="text-[11px] text-amber-800 font-medium">
-                  Current Password: <code className="font-bold bg-amber-100/90 px-1.5 py-0.5 rounded text-amber-950 font-mono">{editForm.password || 'qelvora123'}</code> — You can view or change it here anytime.
+                  Current Password: <code className="font-bold bg-amber-100/90 px-1.5 py-0.5 rounded text-amber-950 font-mono">{editForm.password || '(leave blank to keep current)'}</code> — You can view or change it here anytime.
                 </p>
               </div>
 

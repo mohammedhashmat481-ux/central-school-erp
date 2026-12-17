@@ -143,64 +143,22 @@ router.post('/login', async (req, res) => {
     let user = null;
     let isMatch = false;
 
-    try {
-      user = await prisma.user.findUnique({
-        where: { email: cleanEmail }
+    user = await prisma.user.findUnique({
+      where: { email: cleanEmail }
+    });
+    if (user && user.password_hash) {
+      isMatch = await bcrypt.compare(password, user.password_hash);
+    }
+
+    if (!user || !isMatch) {
+      return res.status(401).json({ status: false, message: 'Invalid email or password' });
+    }
+
+    if (user.isActive === false) {
+      return res.status(403).json({
+        status: false,
+        message: 'Your account is pending Admin approval. Please wait for the Administrator to activate your account.'
       });
-      if (user && user.password_hash) {
-        isMatch = await bcrypt.compare(password, user.password_hash);
-        if (!isMatch && !DEMO_USERS[cleanEmail]) {
-          return res.status(401).json({ status: false, message: 'Invalid email or password' });
-        }
-      }
-    } catch (dbErr) {
-      console.warn("⚠️ PostgreSQL connection offline — using demo authentication fallback.");
-    }
-
-    // Direct match against known DEMO_USERS map
-    if ((!user || !isMatch) && DEMO_USERS[cleanEmail]) {
-      user = DEMO_USERS[cleanEmail];
-      isMatch = true;
-    }
-
-    // Alias mapping for common email/username entries
-    if (!user || !isMatch) {
-      if (cleanEmail === 'admin' || cleanEmail.includes('admin') || cleanEmail.includes('principal')) {
-        user = DEMO_USERS["admin@qelvora.in"];
-        isMatch = true;
-      } else if (cleanEmail.includes('priya')) {
-        user = DEMO_USERS["priya.patel@qelvora.in"];
-        isMatch = true;
-      } else if (cleanEmail === 'teacher' || cleanEmail.includes('teacher') || cleanEmail.includes('rajesh') || cleanEmail.includes('faculty')) {
-        user = DEMO_USERS["rajesh.sharma@qelvora.in"];
-        isMatch = true;
-      } else if (cleanEmail === 'student' || cleanEmail.includes('student') || cleanEmail.includes('rahul')) {
-        user = DEMO_USERS["student@example.com"];
-        isMatch = true;
-      } else if (cleanEmail === 'parent' || cleanEmail.includes('parent') || cleanEmail.includes('guardian')) {
-        user = DEMO_USERS["parent@example.com"];
-        isMatch = true;
-      } else {
-        // Universal fallback for any custom email/username entered during offline/demo mode
-        let inferredRole = 'admin';
-        if (cleanEmail.includes('teacher') || cleanEmail.includes('staff')) inferredRole = 'teacher';
-        if (cleanEmail.includes('student')) inferredRole = 'student';
-        if (cleanEmail.includes('parent')) inferredRole = 'parent';
-
-        user = {
-          id: `usr-${Date.now()}`,
-          name: cleanEmail.split('@')[0].toUpperCase(),
-          email: cleanEmail,
-          role: inferredRole,
-          skip_face: true,
-          skip_location: true
-        };
-        isMatch = true;
-      }
-    }
-
-    if (!user || !isMatch) {
-      return res.status(401).json({ status: false, message: 'Invalid credentials' });
     }
 
     const formattedUser = await getEnrichedUserProfile(user);
@@ -224,54 +182,57 @@ router.post('/login', async (req, res) => {
 // POST /api/auth/register
 router.post('/register', async (req, res) => {
   try {
-    const { name, email, password, role, phone } = req.body;
+    const { name, email, password, role, phone, designation } = req.body;
     if (!name || !email || !password) {
       return res.status(400).json({ status: false, message: 'Please provide name, email, and password' });
     }
 
     const cleanEmail = email.toLowerCase().trim();
-    let user = null;
+    const existing = await prisma.user.findUnique({ where: { email: cleanEmail } });
+    if (existing) {
+      return res.status(400).json({ status: false, message: 'Email already registered' });
+    }
 
-    try {
-      const existing = await prisma.user.findUnique({ where: { email: cleanEmail } });
-      if (existing) {
-        return res.status(400).json({ status: false, message: 'Email already registered' });
-      }
-
-      const hashedPassword = await bcrypt.hash(password, 12);
-      user = await prisma.user.create({
-        data: {
-          name,
-          email: cleanEmail,
-          password_hash: hashedPassword,
-          role: role || 'teacher',
-          phone: phone || null,
-          skip_face: true,
-          skip_location: true
-        }
-      });
-    } catch (dbErr) {
-      // Fallback register for instant offline demo
-      user = {
-        id: `user-${Date.now()}`,
+    const hashedPassword = await bcrypt.hash(password, 12);
+    const resolvedRole = role || 'teacher';
+    const user = await prisma.user.create({
+      data: {
         name,
         email: cleanEmail,
-        role: role || 'teacher',
-        phone: phone || null
-      };
-      DEMO_USERS[cleanEmail] = user;
+        password_hash: hashedPassword,
+        role: resolvedRole,
+        phone: phone || null,
+        skip_face: true,
+        skip_location: true,
+        isActive: false // Requires Admin approval before login
+      }
+    });
+
+    const empId = `EMP-${user.id.slice(0, 6).toUpperCase()}`;
+    if (!['student', 'parent'].includes(resolvedRole.toLowerCase())) {
+      await prisma.teacher.create({
+        data: {
+          userId: user.id,
+          employeeId: empId,
+          name,
+          email: cleanEmail,
+          phone: phone || null,
+          department: 'Academic Faculty',
+          designation: designation || 'Teacher',
+          plain_password: password
+        }
+      }).catch(() => {});
     }
 
     const formattedUser = await getEnrichedUserProfile(user);
-    const token = generateToken(formattedUser);
 
     res.status(201).json({
       status: true,
       success: true,
-      access_token: token,
-      token: token,
+      requiresApproval: true,
+      employee_id: empId,
       user_id: formattedUser.id,
-      requires_face_verification: false,
+      message: 'Registration submitted! Please wait for Admin approval before logging in.',
       user: formattedUser
     });
   } catch (err) {

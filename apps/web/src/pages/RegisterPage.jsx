@@ -213,7 +213,7 @@ const RegisterPage = () => {
         if (result.status) {
           setRegisteredEmpId(result.employee_id || 'TCH-NEW');
           setStep(4);
-          toast.success('Registration successful!');
+          toast.success('Registration submitted! Waiting for Admin approval.');
         } else {
           setStep(2);
           toast.error(result.message || 'Registration failed');
@@ -270,7 +270,7 @@ const RegisterPage = () => {
       if (result.status) {
         setRegisteredEmpId(result.employee_id || 'TCH-NEW');
         setStep(4);
-        toast.success('Registered successfully (without face data)');
+        toast.success('Registration submitted! Waiting for Admin approval.');
       } else {
         setStep(1);
         toast.error(result.message || 'Registration failed');
