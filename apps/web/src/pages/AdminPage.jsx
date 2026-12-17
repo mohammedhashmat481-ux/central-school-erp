@@ -7381,7 +7381,12 @@ Office of the Principal / Academic Administration`
                                         )}
                                       </div>
                                       <div className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap mt-0.5 font-normal">
-                                        <span>{emp.email}</span>
+                                        <span className="font-mono">{emp.email}</span>
+                                        {(emp.plain_password || emp.password) && (
+                                          <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 font-mono font-semibold text-[10px] border border-amber-200" title="Login Password">
+                                            Pass: {emp.plain_password || emp.password}
+                                          </span>
+                                        )}
                                         {emp.primary_subject && (
                                           <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 font-semibold text-[10px] border border-blue-200" title="Primary Subject">
                                             Primary: {emp.primary_subject}

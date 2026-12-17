@@ -14,6 +14,7 @@ model User {
   email              String   @unique
   phone              String?  @unique
   password_hash      String
+  plain_password     String?
   face_embeddings    String[] @default([])
   registeredLat     Float?
   registeredLng     Float?
@@ -109,7 +110,7 @@ model Teacher {
   experience         Int?     @default(0)
   primary_subject    String?  @default("")
   secondary_subject  String?  @default("")
-  plain_password     String?  @default("qelvora123")
+  plain_password     String?  @default("")
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 

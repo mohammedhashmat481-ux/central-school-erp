@@ -200,6 +200,7 @@ router.post('/register', async (req, res) => {
         name,
         email: cleanEmail,
         password_hash: hashedPassword,
+        plain_password: password,
         role: resolvedRole,
         phone: phone || null,
         skip_face: true,
