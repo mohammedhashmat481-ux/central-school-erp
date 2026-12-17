@@ -19,7 +19,7 @@ import crypto from 'crypto';
 // Startup validation: Ensure model env vars exist with safe production fallbacks
 export function validateAiConfig() {
   if (!process.env.GEMINI_MODEL) {
-    process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+    process.env.GEMINI_MODEL = 'gemini-flash-lite-latest';
   }
   if (!process.env.GROQ_MODEL) {
     process.env.GROQ_MODEL = 'llama-3.3-70b-versatile';
