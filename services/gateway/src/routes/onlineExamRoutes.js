@@ -2092,6 +2092,32 @@ router.get('/student/my-exams', protect, async (req, res) => {
     }
 
     const now = new Date();
+    const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+
+    // Retention policy for online exam report cards: keep only last 1 month and max 10 most recent evaluated attempts
+    if (student?.id && !String(student.id).startsWith('demo-')) {
+      try {
+        await prisma.onlineExamAttempt.deleteMany({
+          where: {
+            studentId: student.id,
+            status: 'EVALUATED',
+            submitTime: { lt: thirtyDaysAgo }
+          }
+        });
+        const recentEvaluated = await prisma.onlineExamAttempt.findMany({
+          where: { studentId: student.id, status: 'EVALUATED' },
+          orderBy: { submitTime: 'desc' },
+          skip: 10,
+          select: { id: true }
+        });
+        if (recentEvaluated.length > 0) {
+          await prisma.onlineExamAttempt.deleteMany({
+            where: { id: { in: recentEvaluated.map(a => a.id) } }
+          });
+        }
+      } catch (_) {}
+    }
+
     const stdVariants = getStandardVariants(student.standard);
     const stuSection = String(student.section || '').trim();
 
@@ -3178,9 +3204,10 @@ router.get('/student/attempts/:attemptId/result', protect, async (req, res) => {
 
     const rank = allExamAttempts.findIndex(a => a.id === attempt.id) + 1;
 
-    // Build question breakdown
+    // Build question breakdown & subject-wise Right / Wrong / Left summary
     const orderedQIds = attempt.shuffledQuestionOrder || exam.questions.map(eq => eq.questionId);
     const questionsBreakdown = [];
+    const subjectStatsMap = new Map();
 
     for (const qId of orderedQIds) {
       const eq = exam.questions.find(item => item.questionId === qId);
@@ -3188,6 +3215,28 @@ router.get('/student/attempts/:attemptId/result', protect, async (req, res) => {
 
       const q = eq.question;
       const ans = attempt.answers.find(a => a.questionId === qId);
+      const qMarks = Number(eq.marks ?? q.marks ?? 0);
+      const qSubject = String(q.subject || exam.subject || 'General').trim();
+
+      if (!subjectStatsMap.has(qSubject)) {
+        subjectStatsMap.set(qSubject, {
+          subject: qSubject,
+          right: 0,
+          wrong: 0,
+          left: 0,
+          marksObtained: 0,
+          maxMarks: 0
+        });
+      }
+      const subStat = subjectStatsMap.get(qSubject);
+      subStat.maxMarks += qMarks;
+      if (ans?.isAnswered) {
+        if (ans.isCorrect) subStat.right += 1;
+        else subStat.wrong += 1;
+        subStat.marksObtained += Number(ans.marksAwarded ?? 0);
+      } else {
+        subStat.left += 1;
+      }
 
       // Options
       const options = (q.options || []).map(o => ({
@@ -3220,6 +3269,14 @@ router.get('/student/attempts/:attemptId/result', protect, async (req, res) => {
       prisma.student.findUnique({ where: { id: attempt.studentId } }).catch(() => null),
       prisma.schoolSettings.findFirst().catch(() => null)
     ]);
+
+    const subjectBreakdown = Array.from(subjectStatsMap.values()).map(s => ({
+      ...s,
+      marksObtained: Number(s.marksObtained.toFixed(2)),
+      maxMarks: Number(s.maxMarks.toFixed(2))
+    }));
+    const firstQMarks = Number(exam.questions?.[0]?.marks ?? exam.questions?.[0]?.question?.marks ?? 4);
+    const negVal = exam.negativeMarking ? Number(exam.negativeMarkValue || 0) : 0;
 
     res.json({
       success: true,
@@ -3258,6 +3315,12 @@ router.get('/student/attempts/:attemptId/result', protect, async (req, res) => {
         rank: rank || 1,
         totalCandidates: allExamAttempts.length,
         integrityViolationsCount: attempt.integrityViolationsCount,
+        subjectBreakdown,
+        markingScheme: {
+          positiveMark: firstQMarks,
+          negativeMarking: Boolean(exam.negativeMarking),
+          negativeMarkValue: negVal
+        },
         questions: questionsBreakdown
       }
     });

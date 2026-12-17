@@ -136,138 +136,117 @@ const StudentExamResultPage = () => {
 
       <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
         {/* ─── Official Simple Online Exam Report Card ────────────────────────── */}
-        <div className="bg-white rounded-3xl border-2 border-slate-200 shadow-sm overflow-hidden print:rounded-none print:shadow-none">
-          {/* School Header Banner */}
-          <div className="bg-gradient-to-r from-indigo-900 to-indigo-950 p-6 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b-4 border-amber-400">
+        <div className="bg-white rounded-2xl border border-slate-300 shadow-sm p-6 sm:p-8 space-y-5 print:rounded-none print:shadow-none print:border-slate-300">
+          {/* Header */}
+          <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
             <div className="flex items-center gap-3.5">
-              {res.schoolLogo ? (
+              {res.schoolLogo && (
                 <img
                   src={res.schoolLogo}
-                  alt={res.schoolName || 'School Logo'}
-                  className="w-14 h-14 rounded-2xl object-cover bg-white p-1 border border-white/20 shrink-0"
+                  alt={res.schoolName || 'College Logo'}
+                  className="w-12 h-12 rounded-xl object-contain bg-slate-50 p-1 border border-slate-200 shrink-0"
                 />
-              ) : (
-                <div className="w-12 h-12 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
-                  <Award className="w-6 h-6 text-amber-300" />
-                </div>
               )}
               <div>
-                <p className="text-[10px] font-black uppercase tracking-widest text-amber-300">
-                  {res.schoolBoard ? `${res.schoolBoard} · ` : ''}Official Online Exam Report Card
-                </p>
-                <h1 className="text-lg sm:text-xl font-black tracking-tight">
-                  {res.schoolName || 'Qelvora Public School'}
+                <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight uppercase">
+                  {res.schoolName || 'NALANDA PU COLLEGE'}
                 </h1>
-                <p className="text-xs text-indigo-200 font-medium mt-0.5">
-                  {res.examTitle} ({res.examCode})
+                <p className="text-xs sm:text-sm text-slate-700 font-semibold mt-0.5">
+                  {res.examTitle} · {res.submitTime ? new Date(res.submitTime).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                </p>
+                <p className="text-xs text-slate-600 font-medium mt-0.5">
+                  {res.studentName || 'Student'} · Roll no. {res.studentRollNumber || res.studentAdmissionNo || '-'}
+                  {res.studentStandard ? ` · ${res.studentStandard}${res.studentSection ? `-${res.studentSection}` : ''}` : ''}
                 </p>
               </div>
             </div>
 
-            <div className="text-left sm:text-right">
-              <span className={`inline-block px-3.5 py-1 rounded-full text-xs font-black uppercase tracking-wider ${
-                res.isPassed ? 'bg-emerald-500 text-slate-950' : 'bg-rose-500 text-white'
+            <div className="text-right shrink-0">
+              <span className={`inline-block px-3 py-1 rounded-full text-[11px] font-black uppercase ${
+                res.isPassed ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-rose-100 text-rose-700 border border-rose-200'
               }`}>
-                {res.isPassed ? 'RESULT: PASSED' : 'RESULT: NEEDS IMPROVEMENT'}
+                {res.isPassed ? 'PASS' : 'FAIL'} · {computedGrade}
               </span>
-              <p className="text-[11px] text-indigo-200 mt-1.5">
-                Date: {res.submittedAt ? new Date(res.submittedAt).toLocaleDateString() : new Date().toLocaleDateString()}
-              </p>
+              {res.rank ? (
+                <p className="text-[11px] text-slate-500 font-semibold mt-1">
+                  Rank #{res.rank} of {res.totalCandidates}
+                </p>
+              ) : null}
             </div>
           </div>
 
-          {/* Student Details Strip */}
-          <div className="p-5 sm:p-6 bg-slate-50/70 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
-            <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Student Name</span>
-              <span className="font-black text-slate-900 text-sm">{res.studentName || 'Student'}</span>
-            </div>
-            <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Class &amp; Section</span>
-              <span className="font-bold text-slate-800">
-                {res.studentStandard || '-'}{res.studentSection ? ` (${res.studentSection})` : ''}
-              </span>
-            </div>
-            <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Admission No</span>
-              <span className="font-bold text-slate-800 font-mono">{res.studentAdmissionNo || '-'}</span>
-            </div>
-            <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Roll No / Attempt</span>
-              <span className="font-bold text-slate-800">
-                {res.studentRollNumber ? `Roll ${res.studentRollNumber}` : '-'} · Attempt #{res.attemptNumber}
-              </span>
-            </div>
-          </div>
+          {/* Subject | Right | Wrong | Left | Marks Table */}
+          {(() => {
+            const rows = (res.subjectBreakdown && res.subjectBreakdown.length > 0)
+              ? res.subjectBreakdown
+              : [{
+                  subject: res.subject || 'Overall',
+                  right: res.correctCount || 0,
+                  wrong: res.incorrectCount || 0,
+                  left: res.unansweredCount || 0,
+                  marksObtained: res.scoreObtained ?? 0,
+                  maxMarks: res.totalPossibleScore ?? 0
+                }];
+            const posMark = res.markingScheme?.positiveMark ?? 4;
+            const negMark = res.markingScheme?.negativeMarking ? (res.markingScheme?.negativeMarkValue ?? 1) : 0;
 
-          {/* Simple Subject Score Table */}
-          <div className="p-5 sm:p-6">
-            <div className="overflow-x-auto rounded-2xl border border-slate-200">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-100 text-slate-600 font-black uppercase tracking-wider text-[10px]">
-                  <tr>
-                    <th className="py-3 px-4">Subject</th>
-                    <th className="py-3 px-3 text-center">Marks Obtained</th>
-                    <th className="py-3 px-3 text-center">Maximum Marks</th>
-                    <th className="py-3 px-3 text-center">Passing Marks</th>
-                    <th className="py-3 px-3 text-center">Percentage</th>
-                    <th className="py-3 px-3 text-center">Grade</th>
-                    <th className="py-3 px-4 text-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 text-slate-800 font-semibold">
-                  <tr>
-                    <td className="py-4 px-4 font-black text-slate-900 text-sm">{res.subject}</td>
-                    <td className="py-4 px-3 text-center text-base font-black text-indigo-900">{res.scoreObtained}</td>
-                    <td className="py-4 px-3 text-center font-bold">{res.totalPossibleScore}</td>
-                    <td className="py-4 px-3 text-center text-slate-500">{res.passingMarks}</td>
-                    <td className="py-4 px-3 text-center font-black">{res.percentage}%</td>
-                    <td className="py-4 px-3 text-center">
-                      <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-900 font-black border border-indigo-200">
-                        {computedGrade}
-                      </span>
-                    </td>
-                    <td className="py-4 px-4 text-right">
-                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                        res.isPassed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'
-                      }`}>
-                        {res.isPassed ? 'PASS' : 'FAIL'}
-                      </span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+            return (
+              <div className="space-y-4">
+                <div className="overflow-x-auto border border-slate-300 rounded-lg">
+                  <table className="w-full text-center text-xs sm:text-sm border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-800 font-black border-b border-slate-300">
+                        <th className="py-2.5 px-4 text-left border-r border-slate-200">Subject</th>
+                        <th className="py-2.5 px-3 border-r border-slate-200">Right</th>
+                        <th className="py-2.5 px-3 border-r border-slate-200">Wrong</th>
+                        <th className="py-2.5 px-3 border-r border-slate-200">Left</th>
+                        <th className="py-2.5 px-4">Marks</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 text-slate-800 font-medium">
+                      {rows.map((row, idx) => (
+                        <tr key={idx} className="hover:bg-slate-50/70">
+                          <td className="py-2.5 px-4 text-left font-bold text-slate-900 border-r border-slate-200">{row.subject}</td>
+                          <td className="py-2.5 px-3 border-r border-slate-200 text-emerald-700 font-semibold">{row.right}</td>
+                          <td className="py-2.5 px-3 border-r border-slate-200 text-rose-700 font-semibold">{row.wrong}</td>
+                          <td className="py-2.5 px-3 border-r border-slate-200 text-slate-500">{row.left}</td>
+                          <td className="py-2.5 px-4 font-bold text-slate-900">{row.marksObtained} / {row.maxMarks}</td>
+                        </tr>
+                      ))}
+                      <tr className="bg-slate-100 font-black text-slate-900 border-t-2 border-slate-300">
+                        <td className="py-2.5 px-4 text-left border-r border-slate-200">Total</td>
+                        <td className="py-2.5 px-3 border-r border-slate-200">{res.correctCount ?? rows.reduce((a, b) => a + b.right, 0)}</td>
+                        <td className="py-2.5 px-3 border-r border-slate-200">{res.incorrectCount ?? rows.reduce((a, b) => a + b.wrong, 0)}</td>
+                        <td className="py-2.5 px-3 border-r border-slate-200">{res.unansweredCount ?? rows.reduce((a, b) => a + b.left, 0)}</td>
+                        <td className="py-2.5 px-4">{res.scoreObtained} / {res.totalPossibleScore}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
 
-            {/* Compact Summary Pills */}
-            {(res.questions?.length > 0) && (
-              <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center text-xs">
-                <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-100">
-                  <span className="text-[10px] font-bold text-emerald-700 uppercase">Correct</span>
-                  <div className="text-lg font-black text-emerald-900 mt-0.5">{res.correctCount}</div>
-                </div>
-                <div className="p-3 rounded-2xl bg-rose-50 border border-rose-100">
-                  <span className="text-[10px] font-bold text-rose-700 uppercase">Incorrect</span>
-                  <div className="text-lg font-black text-rose-900 mt-0.5">{res.incorrectCount}</div>
-                </div>
-                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase">Unanswered</span>
-                  <div className="text-lg font-black text-slate-900 mt-0.5">{res.unansweredCount}</div>
-                </div>
-                <div className="p-3 rounded-2xl bg-indigo-50 border border-indigo-100">
-                  <span className="text-[10px] font-bold text-indigo-700 uppercase">Time Taken</span>
-                  <div className="text-lg font-black text-indigo-950 mt-0.5">
-                    {Math.floor(res.timeSpentSeconds / 60)}m {res.timeSpentSeconds % 60}s
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                  <div className="text-xs sm:text-sm font-semibold text-slate-800">
+                    Percentage: <strong>{Number(res.percentage || 0).toFixed(2)}%</strong>{' '}
+                    <span className="text-slate-600 font-normal">
+                      (Right +{posMark}, Wrong {negMark > 0 ? `-${negMark}` : '0'}, Left 0)
+                    </span>
                   </div>
+                  <button
+                    type="button"
+                    onClick={handlePrint}
+                    className="print:hidden inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 font-bold text-xs cursor-pointer self-start sm:self-auto"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Print / Save PDF</span>
+                  </button>
                 </div>
-              </div>
-            )}
-          </div>
 
-          <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 font-medium">
-            <span>Class Standing: <strong>Rank #{res.rank}</strong> of {res.totalCandidates} candidate{res.totalCandidates === 1 ? '' : 's'}</span>
-            <span className="text-[11px] text-slate-400">System-generated Online Examination Report Card</span>
-          </div>
+                <p className="text-[11px] text-slate-400 pt-1 border-t border-slate-100">
+                  Note: Online exam report cards are automatically retained for the last 1 month (up to 10 most recent exams).
+                </p>
+              </div>
+            );
+          })()}
         </div>
 
         {/* ─── Question Breakdown & Answer Key (only when MCQ questions exist) ─ */}
