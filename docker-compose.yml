@@ -57,7 +57,7 @@ services:
       - AI_SERVICE_URL=http://ai:5000
       - AI_INTERNAL_SECRET=${AI_INTERNAL_SECRET:-internal_shared_secret_school_crm_ai_service_token}
       - JWT_SECRET=${JWT_SECRET:-super_secret_jwt_key_school_crm_platform_2026}
-      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-1.5-flash}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-flash}
       - GROQ_MODEL=${GROQ_MODEL:-llama-3.3-70b-versatile}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
