@@ -410,7 +410,7 @@ const handlePaperGeneration = async (req, res) => {
       subjects = body.subject ? [body.subject] : ['Science'];
     }
 
-    let chapters = body.chapters || {};
+    let chapters = body.chapters || body.chaptersBySubject || {};
     if (body.topic && (!chapters[subjects[0]] || chapters[subjects[0]].length === 0)) {
       chapters[subjects[0]] = [body.topic];
     }
@@ -427,7 +427,7 @@ const handlePaperGeneration = async (req, res) => {
       Object.values(questionDistribution).some(r => r && r.enabled && Number(r.count) > 0);
 
     if (distributionMode === 'ai_auto' || !questionDistribution || !hasManualDist || questionDistribution.isAuto) {
-      questionDistribution = computeAutoDistribution(totalMarks, teacherInstructions);
+      questionDistribution = computeAutoDistribution(totalMarks, teacherInstructions, syllabus);
     }
 
     const difficulty = body.difficulty || body.difficultyMix || { easy: 30, medium: 50, hard: 20 };
@@ -574,10 +574,11 @@ const handlePaperGeneration = async (req, res) => {
     console.error('❌ Question paper generation error:', redactSecrets(err.message));
 
     if (err.code === 'AI_UNAVAILABLE' || err.status === 503) {
+      const firstDetail = Array.isArray(err.details) && err.details[0] ? redactSecrets(String(err.details[0])).slice(0, 180) : '';
       return res.status(503).json({
         status: false,
         error: 'AI_UNAVAILABLE',
-        message: 'AI is busy or not configured. Please try again.',
+        message: firstDetail ? `AI generation failed: ${firstDetail}` : 'AI is busy or not configured. Please try again.',
         details: err.details || []
       });
     }

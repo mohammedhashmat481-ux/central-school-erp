@@ -57,6 +57,8 @@ try {
 
 const app = express();
 const server = http.createServer(app);
+server.timeout = 185000;
+server.requestTimeout = 185000;
 const PORT = process.env.PORT || 8020;
 
 // ── Performance Middleware ──────────────────────────────────────────────────

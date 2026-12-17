@@ -63,6 +63,7 @@ export function redactSecrets(text) {
   }
   // Generic token patterns
   str = str.replace(/AIzaSy[A-Za-z0-9_-]{33}/g, '[REDACTED_API_KEY]');
+  str = str.replace(/AQ\.[A-Za-z0-9_.-]{20,}/g, '[REDACTED_API_KEY]');
   str = str.replace(/gsk_[A-Za-z0-9]{40,}/g, '[REDACTED_API_KEY]');
   return str;
 }
@@ -108,7 +109,8 @@ async function callGemini(prompt, systemInstruction = '') {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
   let attempts = 0;
-  const maxAttempts = 3;
+  const maxAttempts = 2;
+  let useMinimalThinking = true;
 
   while (attempts < maxAttempts) {
     try {
@@ -122,8 +124,9 @@ async function callGemini(prompt, systemInstruction = '') {
         ],
         generationConfig: {
           temperature: 0.3,
-          maxOutputTokens: 4096,
-          responseMimeType: 'application/json'
+          maxOutputTokens: 32768,
+          responseMimeType: 'application/json',
+          ...(useMinimalThinking ? { thinkingConfig: { thinkingLevel: 'minimal' } } : {})
         }
       };
 
@@ -139,18 +142,33 @@ async function callGemini(prompt, systemInstruction = '') {
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(90000)
       });
+
+      if (response.status === 400 && useMinimalThinking) {
+        useMinimalThinking = false;
+        attempts--;
+        continue;
+      }
 
       if (response.status === 404) {
         const errorText = redactSecrets(await response.text());
         console.error(`[AI Provider Error] 404 Model Not Found for Gemini model "${model}". Please update the model ID from Google AI Studio (https://aistudio.google.com/). Error details: ${errorText}`);
         const err = new Error(`Gemini model "${model}" not found (404). Please verify GEMINI_MODEL in .env.`);
         err.status = 404;
+        err.noRetry = true;
         throw err;
       }
 
       if (response.status === 429 || response.status >= 500) {
+        const errorText = redactSecrets(await response.text()).slice(0, 200);
+        if (attempts >= maxAttempts) {
+          const err = new Error(`Gemini API error (${response.status}): ${errorText || 'Rate limit or server error'}`);
+          err.status = response.status;
+          err.noRetry = true;
+          throw err;
+        }
         const backoff = Math.pow(2, attempts) * 1000 + Math.random() * 500;
         await sleep(backoff);
         continue;
@@ -158,15 +176,20 @@ async function callGemini(prompt, systemInstruction = '') {
 
       if (!response.ok) {
         const errorText = redactSecrets(await response.text());
-        throw new Error(`Gemini API error (${response.status}): ${errorText}`);
+        const err = new Error(`Gemini API error (${response.status}): ${errorText}`);
+        err.status = response.status;
+        if (response.status >= 400 && response.status < 500) err.noRetry = true;
+        throw err;
       }
 
       const data = await response.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const textPart = parts.filter(p => !p.thought && typeof p.text === 'string').pop() || parts[0];
+      const text = textPart?.text;
       if (!text) throw new Error('Empty response from Gemini');
       return text;
     } catch (err) {
-      if (err.status === 404 || attempts >= maxAttempts) throw err;
+      if (err.noRetry || err.status === 404 || attempts >= maxAttempts) throw err;
       const backoff = Math.pow(2, attempts) * 1000 + Math.random() * 500;
       await sleep(backoff);
     }
@@ -735,10 +758,91 @@ export function enforceExactMarks(questions, targetMarks) {
   return adjusted;
 }
 
-// -------------------------------------------------------------
-// Single-Subject Generation (1 AI Call per Subject)
-// -------------------------------------------------------------
-export async function generateSubjectSection({
+// Split large question distributions into smaller parallel batches for speed & JSON reliability
+function splitDistributionIntoBatches(distribution, maxPerBatch = 15) {
+  const entries = [];
+  for (const [type, row] of Object.entries(distribution || {})) {
+    const count = row && row.enabled ? parseInt(row.count, 10) || 0 : 0;
+    if (count > 0) {
+      entries.push({ type, remaining: count, marksPerQ: row.marksPerQ || row.marksPerQuestion || 1 });
+    }
+  }
+  const total = entries.reduce((s, e) => s + e.remaining, 0);
+  if (total === 0) return [];
+  if (total <= maxPerBatch) {
+    const single = {};
+    for (const e of entries) single[e.type] = { enabled: true, count: e.remaining, marksPerQ: e.marksPerQ };
+    return [single];
+  }
+
+  const batchCount = Math.ceil(total / maxPerBatch);
+  const perBatchTarget = Math.ceil(total / batchCount);
+  const batches = [];
+  let idx = 0;
+
+  while (idx < entries.length) {
+    const batch = {};
+    let batchSize = 0;
+    while (idx < entries.length && batchSize < perBatchTarget) {
+      const e = entries[idx];
+      const take = Math.min(e.remaining, perBatchTarget - batchSize);
+      batch[e.type] = { enabled: true, count: take, marksPerQ: e.marksPerQ };
+      e.remaining -= take;
+      batchSize += take;
+      if (e.remaining <= 0) idx++;
+    }
+    if (batchSize > 0) batches.push(batch);
+  }
+  return batches;
+}
+
+// Parse AI JSON safely, stripping fences and salvaging complete question objects if truncated
+function parseQuestionsJson(rawJson) {
+  const cleanStr = String(rawJson || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try {
+    const parsed = JSON.parse(cleanStr);
+    if (Array.isArray(parsed)) return parsed;
+    if (Array.isArray(parsed?.questions)) return parsed.questions;
+    throw new Error('Parsed response missing questions array');
+  } catch (err) {
+    // Attempt to salvage complete question objects from a truncated "questions": [...] array
+    const arrStart = cleanStr.indexOf('[');
+    if (arrStart !== -1) {
+      const salvaged = [];
+      let depth = 0;
+      let inStr = false;
+      let escape = false;
+      let objStart = -1;
+      for (let i = arrStart + 1; i < cleanStr.length; i++) {
+        const ch = cleanStr[i];
+        if (escape) { escape = false; continue; }
+        if (ch === '\\' && inStr) { escape = true; continue; }
+        if (ch === '"') { inStr = !inStr; continue; }
+        if (inStr) continue;
+        if (ch === '{') {
+          if (depth === 0) objStart = i;
+          depth++;
+        } else if (ch === '}') {
+          depth--;
+          if (depth === 0 && objStart !== -1) {
+            try {
+              const obj = JSON.parse(cleanStr.slice(objStart, i + 1));
+              if (obj && obj.question) salvaged.push(obj);
+            } catch (_) {}
+            objStart = -1;
+          }
+        }
+      }
+      if (salvaged.length >= 3) {
+        console.warn(`⚠️ [AI JSON Recovery] Salvaged ${salvaged.length} complete questions from truncated response.`);
+        return salvaged;
+      }
+    }
+    throw err;
+  }
+}
+
+async function generateSubjectBatch({
   subject,
   chapters,
   classLevel,
@@ -746,37 +850,42 @@ export async function generateSubjectSection({
   distribution,
   difficultyMix,
   teacherInstructions = '',
-  groundedContext = ''
+  groundedContext = '',
+  batchIndex = 0,
+  totalBatches = 1,
+  startQNumber = 1
 }) {
   const primaryProvider = process.env.AI_PROVIDER_PRIMARY || 'gemini';
   const fallbackProvider = process.env.AI_PROVIDER_FALLBACK || 'groq';
 
-  const systemInstruction = `You are an elite academic curriculum examiner and certified question paper developer for ${syllabus}.
-Create examination questions strictly aligned with Class ${classLevel}, Subject ${subject}, Board ${syllabus}.
-Return ONLY valid JSON matching the exact schema requested. Do not include markdown code block wrappers or extraneous commentary.
-Where reference materials and previous year papers are provided in the prompt, strictly ground the questions in those concepts and patterns.`;
+  const systemInstruction = `You are an expert academic examiner and question paper developer for ${syllabus}.
+Create original, accurate examination questions strictly aligned with Class ${classLevel}, Subject ${subject}, Board ${syllabus}.
+Return ONLY valid JSON matching the exact schema requested. No markdown fences or extra text.
+Keep explanations and markingCriteria crisp and concise (1-2 sentences each) so output stays compact and fast.`;
 
-  let prompt = `Create an examination section for Class: ${classLevel}, Subject: ${subject}, Syllabus/Board: ${syllabus}.\n`;
+  let prompt = `Create examination questions for Class: ${classLevel}, Subject: ${subject}, Board: ${syllabus}.\n`;
   prompt += `Selected Chapters: ${(chapters || []).join(', ') || 'Full Subject Syllabus'}.\n`;
-  prompt += `Question Distribution required:\n${JSON.stringify(distribution, null, 2)}\n`;
-  prompt += `Difficulty Distribution: Easy: ${difficultyMix?.easy || 30}%, Medium: ${difficultyMix?.medium || 50}%, Hard: ${difficultyMix?.hard || 20}%.\n\n`;
+  if (totalBatches > 1) {
+    prompt += `Batch ${batchIndex + 1} of ${totalBatches} (start qNumber at ${startQNumber}): Generate completely distinct, non-repeating questions covering varied concepts/subtopics.\n`;
+  }
+  prompt += `Question Distribution (generate exact counts and marksPerQ):\n${JSON.stringify(distribution)}\n`;
+  prompt += `Difficulty Mix: Easy ${difficultyMix?.easy || 30}%, Medium ${difficultyMix?.medium || 50}%, Hard ${difficultyMix?.hard || 20}%.\n\n`;
 
   if (groundedContext) {
     prompt += `${groundedContext}\n\n`;
-    prompt += `INSTRUCTION: Draw direct context, definitions, numerical scenarios, and question styles from the reference sources above.\n\n`;
+    prompt += `INSTRUCTION: Ground questions in the reference material above.\n\n`;
   }
 
   if (teacherInstructions && teacherInstructions.trim()) {
-    prompt += `### TEACHER SPECIAL INSTRUCTIONS:\n"""\n${teacherInstructions.trim()}\n"""\n`;
-    prompt += `MANDATORY: You must strictly adhere to the teacher's instructions above regarding exam format, topic emphasis, numerical rigor, and question style.\n\n`;
+    prompt += `### TEACHER INSTRUCTIONS:\n"""\n${teacherInstructions.trim()}\n"""\n\n`;
   }
 
-  prompt += `JSON Output Schema:
+  prompt += `JSON Output Schema (for MCQ include 4 options; for non-MCQ omit or use empty array; for type use one of: MCQ, Assertion-Reason, Fill in Blanks, Very Short, Short Answer, Long Answer, Numerical, Case-Based):
 {
   "subject": "${subject}",
   "questions": [
     {
-      "qNumber": 1,
+      "qNumber": ${startQNumber},
       "section": "A",
       "type": "MCQ",
       "marks": 1,
@@ -784,8 +893,8 @@ Where reference materials and previous year papers are provided in the prompt, s
       "question": "Clear question text",
       "options": ["Option A", "Option B", "Option C", "Option D"],
       "correctAnswer": "A",
-      "explanation": "Detailed step-by-step solution",
-      "markingCriteria": "Step-by-step mark distribution (e.g. Formula: 1M, Calculation: 1M, Final with unit: 1M)",
+      "explanation": "Concise solution (1-2 lines)",
+      "markingCriteria": "Brief mark split",
       "difficulty": "Easy"
     }
   ]
@@ -796,7 +905,6 @@ Where reference materials and previous year papers are provided in the prompt, s
   let usedModel = null;
   const errors = [];
 
-  // 1. Try Primary Provider
   try {
     if (primaryProvider === 'gemini') {
       usedModel = process.env.GEMINI_MODEL;
@@ -812,27 +920,101 @@ Where reference materials and previous year papers are provided in the prompt, s
     console.warn(`⚠️ [AI Provider] Primary provider ${primaryProvider} failed: ${redactSecrets(primaryErr.message)}. Trying fallback...`);
   }
 
-  // 2. Try Fallback Provider if Primary failed
   if (!rawJson) {
-    try {
-      if (fallbackProvider === 'groq') {
-        usedModel = process.env.GROQ_MODEL;
-        rawJson = await callGroq(prompt, systemInstruction);
-        usedProvider = 'groq';
-      } else if (fallbackProvider === 'gemini') {
-        usedModel = process.env.GEMINI_MODEL;
-        rawJson = await callGemini(prompt, systemInstruction);
-        usedProvider = 'gemini';
+    const hasFallbackKey = fallbackProvider === 'groq' ? Boolean(process.env.GROQ_API_KEY) : Boolean(process.env.GEMINI_API_KEY);
+    if (hasFallbackKey) {
+      try {
+        if (fallbackProvider === 'groq') {
+          usedModel = process.env.GROQ_MODEL;
+          rawJson = await callGroq(prompt, systemInstruction);
+          usedProvider = 'groq';
+        } else if (fallbackProvider === 'gemini') {
+          usedModel = process.env.GEMINI_MODEL;
+          rawJson = await callGemini(prompt, systemInstruction);
+          usedProvider = 'gemini';
+        }
+      } catch (fallbackErr) {
+        errors.push(`Fallback (${fallbackProvider}): ${redactSecrets(fallbackErr.message)}`);
+        console.warn(`⚠️ [AI Provider] Fallback provider ${fallbackProvider} failed: ${redactSecrets(fallbackErr.message)}.`);
       }
-    } catch (fallbackErr) {
-      errors.push(`Fallback (${fallbackProvider}): ${redactSecrets(fallbackErr.message)}`);
-      console.warn(`⚠️ [AI Provider] Fallback provider ${fallbackProvider} failed: ${redactSecrets(fallbackErr.message)}.`);
     }
   }
 
-  // 3. Handle failure: Check if Mock is explicitly allowed or keys unconfigured
   if (!rawJson) {
-    const isMockAllowed = process.env.ENABLE_MOCK_AI === 'true' || process.env.ENABLE_MOCK_AI === true || !process.env.GEMINI_API_KEY;
+    const aiUnavailableErr = new Error(errors[0] || 'AI is busy or not configured. Please try again.');
+    aiUnavailableErr.code = 'AI_UNAVAILABLE';
+    aiUnavailableErr.status = 503;
+    aiUnavailableErr.details = errors;
+    throw aiUnavailableErr;
+  }
+
+  const questions = parseQuestionsJson(rawJson);
+  return { questions, provider: usedProvider, model: usedModel };
+}
+
+// -------------------------------------------------------------
+// Single-Subject Generation (Auto-Batched in Parallel for Speed)
+// -------------------------------------------------------------
+export async function generateSubjectSection({
+  subject,
+  chapters,
+  classLevel,
+  syllabus,
+  distribution,
+  difficultyMix,
+  teacherInstructions = '',
+  groundedContext = ''
+}) {
+  const isMockAllowed = process.env.ENABLE_MOCK_AI === 'true' || process.env.ENABLE_MOCK_AI === true || (!process.env.GEMINI_API_KEY && !process.env.GROQ_API_KEY);
+  const batches = splitDistributionIntoBatches(distribution, 15);
+  if (batches.length === 0) {
+    return { subject, chapters, questions: [], provider: process.env.AI_PROVIDER_PRIMARY || 'gemini', model: process.env.GEMINI_MODEL, isMock: false };
+  }
+
+  try {
+    let runningQ = 1;
+    const tasks = batches.map((batchDist, idx) => {
+      const startQ = runningQ;
+      runningQ += Object.values(batchDist).reduce((s, r) => s + (r.count || 0), 0);
+      return { batchDist, idx, startQ };
+    });
+
+    // Run up to 3 batches concurrently to keep latency ~5-10s without bursting free-tier RPM
+    const results = new Array(tasks.length);
+    const concurrency = Math.min(3, tasks.length);
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < tasks.length) {
+        const current = cursor++;
+        const t = tasks[current];
+        results[current] = await generateSubjectBatch({
+          subject,
+          chapters,
+          classLevel,
+          syllabus,
+          distribution: t.batchDist,
+          difficultyMix,
+          teacherInstructions,
+          groundedContext,
+          batchIndex: t.idx,
+          totalBatches: tasks.length,
+          startQNumber: t.startQ
+        });
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, worker));
+
+    const allQuestions = results.flatMap(r => r.questions || []);
+    return {
+      subject,
+      chapters,
+      questions: allQuestions,
+      provider: results[0]?.provider || 'gemini',
+      model: results[0]?.model || process.env.GEMINI_MODEL,
+      isMock: false
+    };
+  } catch (err) {
+    console.error(`❌ [AI Provider Failure] Subject "${subject}" failed: ${redactSecrets(err.message)}`);
     if (isMockAllowed) {
       console.warn(`⚠️ [AI Provider] Real AI unavailable or unconfigured. Serving sample curriculum questions.`);
       const questions = generateMockQuestions(subject, chapters, classLevel, distribution, syllabus);
@@ -845,47 +1027,10 @@ Where reference materials and previous year papers are provided in the prompt, s
         isMock: true
       };
     }
-
-    console.error(`❌ [AI Provider Failure] All configured AI providers failed. Errors: ${errors.join(' | ')}`);
     const aiUnavailableErr = new Error('AI is busy or not configured. Please try again.');
     aiUnavailableErr.code = 'AI_UNAVAILABLE';
     aiUnavailableErr.status = 503;
-    aiUnavailableErr.details = errors;
-    throw aiUnavailableErr;
-  }
-
-  // 4. Parse AI JSON
-  try {
-    const cleanStr = rawJson.replace(/^```json\s*/i, '').replace(/\s*```$/, '').trim();
-    const parsed = JSON.parse(cleanStr);
-    if (!parsed.questions || !Array.isArray(parsed.questions)) {
-      throw new Error('Parsed response missing questions array');
-    }
-    return {
-      subject,
-      chapters,
-      questions: parsed.questions,
-      provider: usedProvider,
-      model: usedModel,
-      isMock: false
-    };
-  } catch (parseErr) {
-    console.error(`❌ [AI JSON Parse Error] ${redactSecrets(parseErr.message)}`);
-    const isMockAllowed = process.env.ENABLE_MOCK_AI === 'true' || process.env.ENABLE_MOCK_AI === true || !process.env.GEMINI_API_KEY;
-    if (isMockAllowed) {
-      const questions = generateMockQuestions(subject, chapters, classLevel, distribution, syllabus);
-      return {
-        subject,
-        chapters,
-        questions,
-        provider: 'mock',
-        model: 'mock-sample-data-engine',
-        isMock: true
-      };
-    }
-    const aiUnavailableErr = new Error('AI is busy or not configured. Please try again.');
-    aiUnavailableErr.code = 'AI_UNAVAILABLE';
-    aiUnavailableErr.status = 503;
+    aiUnavailableErr.details = err.details && err.details.length > 0 ? err.details : [redactSecrets(err.message)];
     throw aiUnavailableErr;
   }
 }
@@ -946,9 +1091,25 @@ Output JSON format:
 // -------------------------------------------------------------
 // Auto-Balanced Distribution Algorithm
 // -------------------------------------------------------------
-export function computeAutoDistribution(totalMarks = 80, teacherInstructions = '') {
+export function computeAutoDistribution(totalMarks = 80, teacherInstructions = '', syllabus = '') {
   const target = Math.max(5, parseInt(totalMarks, 10) || 80);
   const inst = (teacherInstructions || '').toLowerCase();
+  const board = (syllabus || '').toLowerCase();
+
+  // NEET / JEE objective entrance exam pattern (4 marks per MCQ)
+  if ((board.includes('neet') || board.includes('jee')) && !/subjective|descriptive|long answer/i.test(inst)) {
+    const count = Math.max(1, Math.round(target / 4));
+    return {
+      mcq: { enabled: true, count, marksPerQ: 4 },
+      assertionReason: { enabled: false, count: 0, marksPerQ: 4 },
+      fillInBlanks: { enabled: false, count: 0, marksPerQ: 1 },
+      veryShort: { enabled: false, count: 0, marksPerQ: 2 },
+      shortAnswer: { enabled: false, count: 0, marksPerQ: 3 },
+      longAnswer: { enabled: false, count: 0, marksPerQ: 5 },
+      numerical: { enabled: false, count: 0, marksPerQ: 4 },
+      caseBased: { enabled: false, count: 0, marksPerQ: 4 }
+    };
+  }
 
   // If user explicitly instructed "only mcqs"
   if (/only\s*(mcq|multiple choice)/i.test(inst)) {
@@ -1062,7 +1223,7 @@ export async function generateBlueprintPlan(config, userId) {
   if (distributionMode === 'custom' && hasManualDist) {
     effectiveDist = questionDistribution;
   } else {
-    effectiveDist = computeAutoDistribution(targetMarks, teacherInstructions);
+    effectiveDist = computeAutoDistribution(targetMarks, teacherInstructions, syllabus);
   }
 
   // Build section array from distribution
@@ -1228,7 +1389,7 @@ export async function generateMultiSubjectPaper(config, userId) {
     Object.values(questionDistribution).some(r => r && r.enabled && Number(r.count) > 0);
   const effectiveDistribution = (hasManualDist && !questionDistribution.isAuto)
     ? questionDistribution
-    : computeAutoDistribution(totalMarks, teacherInstructions);
+    : computeAutoDistribution(totalMarks, teacherInstructions, syllabus);
 
   for (const subject of subjects) {
     const subjectDistribution = {};

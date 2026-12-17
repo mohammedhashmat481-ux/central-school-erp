@@ -488,6 +488,7 @@ export default function PaperPage() {
       durationMinutes: preset.duration,
       distribution: JSON.parse(JSON.stringify(preset.distribution))
     }));
+    setDistributionMode('custom');
     toast.success(`Applied ${preset.name} pattern preset`);
   };
 
@@ -538,7 +539,7 @@ export default function PaperPage() {
         selectedResourceIds
       };
 
-      const res = await api.post('/qelvora-ai/generate', payload, { timeout: 120000 });
+      const res = await api.post('/qelvora-ai/generate', payload, { timeout: 180000 });
       clearTimeout(timer1);
       clearTimeout(timer2);
 
