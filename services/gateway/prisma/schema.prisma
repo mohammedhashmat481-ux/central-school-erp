@@ -723,30 +723,35 @@ model ExamAuditLog {
 // =========================================================================
 
 model OnlineQuestion {
-  id               String                 @id @default(uuid())
-  institutionId    String                 @default("default-inst")
-  subject          String
-  chapter          String?
-  topic            String?
-  difficulty       String                 @default("MEDIUM") // EASY, MEDIUM, HARD
-  type             String                 @default("SINGLE_CHOICE") // SINGLE_CHOICE, MULTIPLE_CHOICE
-  questionText     String                 // Rich text / HTML
-  questionImage    String?
-  marks            Float                  @default(1.0)
-  negativeMarks    Float                  @default(0.0)
-  explanation      String?
-  explanationImage String?
-  language         String                 @default("en")
-  tags             String[]               @default([])
-  status           String                 @default("ACTIVE") // DRAFT, ACTIVE, ARCHIVED
-  createdBy        String?
-  createdAt        DateTime               @default(now())
-  updatedAt        DateTime               @updatedAt
+  id                String                 @id @default(uuid())
+  institutionId     String                 @default("default-inst")
+  subject           String
+  chapter           String?
+  topic             String?
+  difficulty        String                 @default("MEDIUM") // EASY, MEDIUM, HARD
+  type              String                 @default("SINGLE_CHOICE") // SINGLE_CHOICE, MULTIPLE_CHOICE, TRUE_FALSE, FILL_IN_BLANK, SHORT_ANSWER, LONG_ANSWER, NUMERICAL, MATCH_FOLLOWING, IMAGE_BASED, DIAGRAM_BASED
+  questionText      String                 // Rich text / HTML
+  questionImage     String?
+  diagramCaption    String?
+  correctAnswerText String?
+  answerTolerance   Float?
+  matchPairs        Json?
+  marks             Float                  @default(1.0)
+  negativeMarks     Float                  @default(0.0)
+  explanation       String?
+  explanationImage  String?
+  language          String                 @default("en")
+  tags              String[]               @default([])
+  status            String                 @default("ACTIVE") // DRAFT, ACTIVE, ARCHIVED
+  createdBy         String?
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
 
-  options          OnlineQuestionOption[]
-  examQuestions    OnlineExamQuestion[]
+  options           OnlineQuestionOption[]
+  examQuestions     OnlineExamQuestion[]
 
   @@index([subject, difficulty])
+  @@index([subject, type, status])
   @@index([institutionId, status])
 }
 
@@ -765,52 +770,70 @@ model OnlineQuestionOption {
 }
 
 model OnlineExam {
-  id                         String                 @id @default(uuid())
-  institutionId              String                 @default("default-inst")
-  examCode                   String                 @unique
-  title                      String
-  description                String?
-  instructions               String?
-  academicYear               String                 @default("2026-2027")
-  standard                   String                 // e.g. "10th" or "All"
-  section                    String?                // e.g. "A" or "All"
-  subject                    String
-  durationMinutes            Int                    @default(60)
-  totalMarks                 Float                  @default(100.0)
-  passingMarks               Float                  @default(35.0)
-  negativeMarking            Boolean                @default(false)
-  negativeMarkValue          Float                  @default(0.25)
-  allowPartialCredit         Boolean                @default(false)
-  maxAttempts                Int                    @default(1)
-  shuffleQuestions           Boolean                @default(true)
-  shuffleOptions             Boolean                @default(true)
-  enableQuestionRandomization Boolean               @default(false)
-  randomPoolConfig           Json?
-  navigationMode             String                 @default("FREE") // FREE, FORWARD_ONLY
-  layoutMode                 String                 @default("PAGINATED") // PAGINATED, ALL_QUESTIONS
-  resultReleaseMode          String                 @default("IMMEDIATE") // IMMEDIATE, SCHEDULED, MANUAL
-  resultReleaseTime          DateTime?
-  answerKeyReleaseMode       String                 @default("WITH_RESULTS") // WITH_RESULTS, AFTER_EXAM_END, NEVER
-  enableIntegrityShield      Boolean                @default(true)
-  maxIntegrityViolations     Int                    @default(5)
-  status                     String                 @default("DRAFT") // DRAFT, PUBLISHED, ACTIVE, COMPLETED, ARCHIVED
-  version                    Int                    @default(1)
-  isVersionLocked            Boolean                @default(false)
-  questionPaperUrl           String?
-  questionPaperName          String?
-  questionPaperSize          Int?
-  startDateTime              DateTime
-  endDateTime                DateTime
-  createdBy                  String?
-  createdAt                  DateTime               @default(now())
-  updatedAt                  DateTime               @updatedAt
+  id                          String                 @id @default(uuid())
+  institutionId               String                 @default("default-inst")
+  examCode                    String                 @unique
+  title                       String
+  examType                    String                 @default("UNIT_TEST") // UNIT_TEST, MID_TERM, FINAL, PRACTICE, MOCK, ENTRANCE
+  description                 String?
+  instructions                String?
+  academicYear                String                 @default("2026-2027")
+  standard                    String                 // e.g. "10th" or "All"
+  section                     String?                // e.g. "A" or "All"
+  subject                     String
+  durationMinutes             Int                    @default(60)
+  totalMarks                  Float                  @default(100.0)
+  passingMarks                Float                  @default(35.0)
+  negativeMarking             Boolean                @default(false)
+  negativeMarkValue           Float                  @default(0.25)
+  allowPartialCredit          Boolean                @default(false)
+  allowGraceMarks             Boolean                @default(false)
+  gradingScale                Json?
+  maxAttempts                 Int                    @default(1)
+  shuffleQuestions            Boolean                @default(true)
+  shuffleOptions              Boolean                @default(true)
+  enableQuestionRandomization Boolean                @default(false)
+  randomPoolConfig            Json?
+  navigationMode              String                 @default("FREE") // FREE, FORWARD_ONLY
+  layoutMode                  String                 @default("PAGINATED") // PAGINATED, ALL_QUESTIONS
+  resultReleaseMode           String                 @default("IMMEDIATE") // IMMEDIATE, SCHEDULED, MANUAL
+  resultReleaseTime           DateTime?
+  answerKeyReleaseMode        String                 @default("WITH_RESULTS") // WITH_RESULTS, AFTER_EXAM_END, NEVER
+  enableIntegrityShield       Boolean                @default(true)
+  maxIntegrityViolations      Int                    @default(5)
+  status                      String                 @default("DRAFT") // DRAFT, PUBLISHED, ACTIVE, COMPLETED, ARCHIVED, CANCELLED
+  workflowStage               String                 @default("DRAFT") // DRAFT, PAPER_UPLOADED, VERIFICATION, APPROVED, SCHEDULED, PUBLISHED, LIVE, COMPLETED, EVALUATION, RESULT_READY, RESULT_PUBLISHED, CANCELLED
+  paperVerificationStatus     String                 @default("NONE") // NONE, UPLOADED, PROCESSING, PREVIEW, VERIFICATION, APPROVED
+  paperExtractionReport       Json?
+  paperApprovedBy             String?
+  paperApprovedAt             DateTime?
+  approvedBy                  String?
+  approvedAt                  DateTime?
+  resultStatus                String                 @default("EVALUATION_PENDING") // EVALUATION_PENDING, EVALUATION_COMPLETED, RESULT_GENERATED, RESULT_REVIEWED, RESULT_PUBLISHED
+  resultsReviewedBy           String?
+  resultsReviewedAt           DateTime?
+  resultsPublishedBy          String?
+  resultsPublishedAt          DateTime?
+  cancellationReason          String?
+  version                     Int                    @default(1)
+  isVersionLocked             Boolean                @default(false)
+  questionPaperUrl            String?
+  questionPaperName           String?
+  questionPaperSize           Int?
+  startDateTime               DateTime
+  endDateTime                 DateTime
+  createdBy                   String?
+  createdAt                   DateTime               @default(now())
+  updatedAt                   DateTime               @updatedAt
 
-  questions                  OnlineExamQuestion[]
-  assignments                OnlineExamAssignment[]
-  attempts                   OnlineExamAttempt[]
+  questions                   OnlineExamQuestion[]
+  assignments                 OnlineExamAssignment[]
+  attempts                    OnlineExamAttempt[]
 
   @@index([institutionId, status])
+  @@index([workflowStage])
   @@index([academicYear, standard])
+  @@index([subject, standard])
   @@index([startDateTime, endDateTime])
 }
 
@@ -846,42 +869,52 @@ model OnlineExamAssignment {
 }
 
 model OnlineExamAttempt {
-  id                      String                     @id @default(uuid())
-  examId                  String
-  studentId               String
-  studentName             String
-  standard                String
-  section                 String
-  rollNumber              String?
-  attemptNumber           Int                        @default(1)
-  status                  String                     @default("NOT_STARTED") // NOT_STARTED, IN_PROGRESS, SUBMITTED, AUTO_SUBMITTED, EVALUATED, INVALIDATED
-  startTime               DateTime?
-  deadlineTime            DateTime?
-  submitTime              DateTime?
-  timeSpentSeconds        Int                        @default(0)
-  shuffledQuestionOrder   Json?
-  shuffledOptionOrders    Json?
-  totalQuestions          Int                        @default(0)
-  answeredCount           Int                        @default(0)
-  markedReviewCount       Int                        @default(0)
-  correctCount            Int                        @default(0)
-  incorrectCount          Int                        @default(0)
-  unansweredCount         Int                        @default(0)
-  scoreObtained           Float                      @default(0.0)
-  totalPossibleScore      Float                      @default(0.0)
-  percentage              Float                      @default(0.0)
-  isPassed                Boolean                    @default(false)
-  integrityViolationsCount Int                       @default(0)
-  invalidationReason      String?
-  reEvaluationHistory     Json?
-  createdAt               DateTime                   @default(now())
-  updatedAt               DateTime                   @updatedAt
+  id                       String                     @id @default(uuid())
+  examId                   String
+  studentId                String
+  studentName              String
+  standard                 String
+  section                  String
+  rollNumber               String?
+  attemptNumber            Int                        @default(1)
+  status                   String                     @default("NOT_STARTED") // NOT_STARTED, IN_PROGRESS, SUBMITTED, AUTO_SUBMITTED, EVALUATION_PENDING, EVALUATED, INVALIDATED
+  sessionToken             String?
+  lastActivityAt           DateTime?
+  startTime                DateTime?
+  deadlineTime             DateTime?
+  submitTime               DateTime?
+  timeSpentSeconds         Int                        @default(0)
+  shuffledQuestionOrder    Json?
+  shuffledOptionOrders     Json?
+  totalQuestions           Int                        @default(0)
+  answeredCount            Int                        @default(0)
+  markedReviewCount        Int                        @default(0)
+  correctCount             Int                        @default(0)
+  incorrectCount           Int                        @default(0)
+  unansweredCount          Int                        @default(0)
+  pendingSubjectiveCount   Int                        @default(0)
+  scoreObtained            Float                      @default(0.0)
+  graceMarks               Float                      @default(0.0)
+  totalPossibleScore       Float                      @default(0.0)
+  percentage               Float                      @default(0.0)
+  grade                    String?
+  isPassed                 Boolean                    @default(false)
+  teacherRemarks           String?
+  evaluatedBy              String?
+  evaluatedAt              DateTime?
+  integrityViolationsCount Int                        @default(0)
+  invalidationReason       String?
+  reEvaluationHistory      Json?
+  createdAt                DateTime                   @default(now())
+  updatedAt                DateTime                   @updatedAt
 
-  exam                    OnlineExam                 @relation(fields: [examId], references: [id], onDelete: Cascade)
-  answers                 OnlineAttemptAnswer[]
-  integrityLogs           OnlineExamIntegrityLog[]
+  exam                     OnlineExam                 @relation(fields: [examId], references: [id], onDelete: Cascade)
+  answers                  OnlineAttemptAnswer[]
+  integrityLogs            OnlineExamIntegrityLog[]
 
   @@index([examId, studentId])
+  @@index([examId, studentId, status])
+  @@index([examId, studentId, attemptNumber])
   @@index([examId, status, scoreObtained])
   @@index([studentId, status])
   @@index([status])
@@ -892,10 +925,16 @@ model OnlineAttemptAnswer {
   attemptId          String
   questionId         String
   selectedOptionKeys String[]          @default([])
+  answerText         String?
+  matchSelections    Json?
   isMarkedForReview  Boolean           @default(false)
   isAnswered         Boolean           @default(false)
   isCorrect          Boolean?
   marksAwarded       Float             @default(0.0)
+  isManualGraded     Boolean           @default(false)
+  gradedBy           String?
+  teacherFeedback    String?
+  clientRevision     Int               @default(0)
   evaluatedAt        DateTime?
   lastSavedAt        DateTime          @default(now())
 
@@ -903,6 +942,8 @@ model OnlineAttemptAnswer {
 
   @@unique([attemptId, questionId])
   @@index([attemptId])
+  @@index([attemptId, isAnswered])
+  @@index([attemptId, isMarkedForReview])
 }
 
 model OnlineExamIntegrityLog {
@@ -930,6 +971,7 @@ model OnlineExamAuditLog {
 
   @@index([institutionId, action])
   @@index([examId])
+  @@index([examId, timestamp])
 }
 
 model StudentBiometric {

@@ -53,8 +53,8 @@ const StudentExamResultPage = () => {
     );
   }
 
-  // Embargo / Scheduled release notice
-  if (resultData?.isPendingRelease) {
+  // Embargo / Unpublished / Pending Subjective Evaluation notice
+  if (resultData?.isPendingRelease || resultData?.isResultReleased === false) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 font-sans">
         <div className="bg-white p-8 rounded-3xl border border-slate-200 text-center max-w-md space-y-4 shadow-sm">
@@ -227,6 +227,7 @@ const StudentExamResultPage = () => {
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
                   <div className="text-xs sm:text-sm font-semibold text-slate-800">
                     Percentage: <strong>{Number(res.percentage || 0).toFixed(2)}%</strong>{' '}
+                    · Grade: <strong>{res.grade || computedGrade}</strong>{' '}
                     <span className="text-slate-600 font-normal">
                       (Right +{posMark}, Wrong {negMark > 0 ? `-${negMark}` : '0'}, Left 0)
                     </span>
@@ -240,6 +241,13 @@ const StudentExamResultPage = () => {
                     <span>Print / Save PDF</span>
                   </button>
                 </div>
+
+                {res.teacherRemarks && (
+                  <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-950">
+                    <span className="font-black uppercase tracking-wider text-[10px] text-indigo-700 block mb-0.5">Teacher Remarks</span>
+                    <p className="font-medium">{res.teacherRemarks}</p>
+                  </div>
+                )}
 
                 <p className="text-[11px] text-slate-400 pt-1 border-t border-slate-100">
                   Note: Online exam report cards are automatically retained for the last 1 month (up to 10 most recent exams).

@@ -63,7 +63,7 @@ export const exportQuestionsUrl = (params = {}) => {
 };
 
 // =========================================================================
-// 2. EXAM MANAGEMENT APIS
+// 2. EXAM MANAGEMENT, PAPER VERIFICATION & LIFECYCLE APIS
 // =========================================================================
 
 export const getExams = async (params = {}) => {
@@ -91,13 +91,23 @@ export const duplicateExam = async (id) => {
   return res.data;
 };
 
+export const approveExam = async (id, data = {}) => {
+  const res = await api.post(`/online-exam/exams/${id}/approve`, data);
+  return res.data;
+};
+
 export const publishExam = async (id) => {
   const res = await api.post(`/online-exam/exams/${id}/publish`);
   return res.data;
 };
 
-export const publishExamResults = async (id) => {
-  const res = await api.post(`/online-exam/exams/${id}/publish-results`);
+export const rescheduleExam = async (id, data) => {
+  const res = await api.post(`/online-exam/exams/${id}/reschedule`, data);
+  return res.data;
+};
+
+export const cancelExam = async (id, data) => {
+  const res = await api.post(`/online-exam/exams/${id}/cancel`, data);
   return res.data;
 };
 
@@ -121,6 +131,60 @@ export const attachQuestionsToExam = async (id, questionIds) => {
   return res.data;
 };
 
+// Phase 3: Question Paper Upload, Preview, Verification & Explicit Approval
+export const uploadExamQuestionPaper = async (examId, formData) => {
+  const res = await api.post(`/online-exam/exams/${examId}/paper/upload`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' }
+  });
+  return res.data;
+};
+
+export const getExamPaperPreview = async (examId) => {
+  const res = await api.get(`/online-exam/exams/${examId}/paper/preview`);
+  return res.data;
+};
+
+export const verifyExamPaper = async (examId, data) => {
+  const res = await api.post(`/online-exam/exams/${examId}/paper/verify`, data);
+  return res.data;
+};
+
+export const approveExamPaper = async (examId, data = {}) => {
+  const res = await api.post(`/online-exam/exams/${examId}/paper/approve`, data);
+  return res.data;
+};
+
+// Phase 9 & 10: Subjective Evaluation & Result Publishing Workflow
+export const getExamEvaluationQueue = async (examId) => {
+  const res = await api.get(`/online-exam/exams/${examId}/evaluation-queue`);
+  return res.data;
+};
+
+export const gradeSubjectiveAttempt = async (attemptId, data) => {
+  const res = await api.post(`/online-exam/admin/attempts/${attemptId}/grade-subjective`, data);
+  return res.data;
+};
+
+export const generateExamResults = async (examId) => {
+  const res = await api.post(`/online-exam/exams/${examId}/generate-results`);
+  return res.data;
+};
+
+export const reviewExamResults = async (examId, data = {}) => {
+  const res = await api.post(`/online-exam/exams/${examId}/review-results`, data);
+  return res.data;
+};
+
+export const publishExamResults = async (id) => {
+  const res = await api.post(`/online-exam/exams/${id}/publish-results`);
+  return res.data;
+};
+
+export const getExamAuditLogs = async (examId, params = {}) => {
+  const res = await api.get(`/online-exam/exams/${examId}/audit-logs`, { params });
+  return res.data;
+};
+
 // =========================================================================
 // 3. STUDENT EXAMINATION APIS
 // =========================================================================
@@ -140,8 +204,9 @@ export const startExamAttempt = async (examId, data = {}) => {
   return res.data;
 };
 
-export const getAttemptSession = async (attemptId) => {
-  const res = await api.get(`/online-exam/student/attempts/${attemptId}/session`);
+export const getAttemptSession = async (attemptId, sessionToken = null) => {
+  const headers = sessionToken ? { 'x-exam-session-token': sessionToken } : {};
+  const res = await api.get(`/online-exam/student/attempts/${attemptId}/session`, { headers });
   return res.data;
 };
 
@@ -174,6 +239,11 @@ export const getOnlineExamDashboardStats = async () => {
   return res.data;
 };
 
+export const getInstitutionalAnalyticsSummary = async (params = {}) => {
+  const res = await api.get('/online-exam/analytics/summary', { params });
+  return res.data;
+};
+
 export const getExamAnalytics = async (examId) => {
   const res = await api.get(`/online-exam/analytics/exam/${examId}`);
   return res.data;
@@ -194,7 +264,7 @@ export const invalidateAttempt = async (attemptId, data) => {
 };
 
 // =========================================================================
-// 5. ANTI-CHEATING & INTEGRITY AUDIT APIS
+// 5. SESSION AUDIT & SECURITY SETTINGS APIS
 // =========================================================================
 
 export const getIntegrityLogs = async (params = {}) => {
