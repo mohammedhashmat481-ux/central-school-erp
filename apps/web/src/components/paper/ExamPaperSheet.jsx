@@ -22,6 +22,7 @@ export default function ExamPaperSheet({
   const examCode = paperData.id || 'QP-10TH-BOARD';
 
   const questions = paperData.structuredData?.allQuestions || [];
+  const examBlueprint = paperData.examBlueprint || paperData.structuredData?.examBlueprint || null;
   const paperOptions = paperData.options || paperData.structuredData?.options || {
     includeAnswerKey: true,
     includeStepWiseSolutions: true,
@@ -155,8 +156,14 @@ export default function ExamPaperSheet({
                 <strong>Section {secKey}</strong> consists of {sec.questions.length} {sec.desc} carrying <strong>{sec.marksLabel}</strong>.
               </li>
             ))}
-            <li>All questions are compulsory. However, an internal choice in some questions has been provided.</li>
-            <li>Use of calculators or electronic devices is strictly prohibited.</li>
+            {examBlueprint?.examInstructions?.length > 0 ? (
+              examBlueprint.examInstructions.map((line, i) => <li key={`bp_${i}`}>{line}</li>)
+            ) : (
+              <>
+                <li>All questions are compulsory. However, an internal choice in some questions has been provided.</li>
+                <li>Use of calculators or electronic devices is strictly prohibited.</li>
+              </>
+            )}
           </ol>
         </div>
 

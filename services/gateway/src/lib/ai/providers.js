@@ -15,6 +15,17 @@
  *  - Configurable per-user rate limit via env.
  */
 import crypto from 'crypto';
+import {
+  getExamBlueprint,
+  buildBoardAutoDistribution,
+  buildCurriculumGrounding,
+  clearCurriculumCache
+} from './examBlueprints.js';
+import {
+  verifyPaperQuality,
+  isNumericalQuestion,
+  resolveMcqCorrectAnswer
+} from './qualityEngine.js';
 
 // Startup validation: Ensure model env vars exist with safe production fallbacks
 export function validateAiConfig() {
@@ -82,34 +93,40 @@ export function getGeminiModelChain() {
     .map(m => m.trim())
     .filter(Boolean);
 
+  // Verified non-preview Gemini models only; never repeat primaryModel in fallback list
   const hasExplicitFallbacks = Boolean(configuredSingleFallback || configuredMultiFallbacks.length > 0);
-  const defaultFallbacks = hasExplicitFallbacks
-    ? []
-    : [
-        'gemini-3.1-flash-lite',
-        'gemini-3.1-flash-lite-preview',
-        'gemini-3.5-flash-lite',
-        'gemini-flash-lite-latest'
-      ];
+  const rawFallbacks = hasExplicitFallbacks
+    ? [configuredSingleFallback, ...configuredMultiFallbacks]
+    : ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'];
 
+  const fallbacks = [...new Set(rawFallbacks.filter(m => m && m !== primaryModel && !/preview/i.test(m)))];
+
+  // Prioritize lastWorkingGeminiModel only if it is in our verified chain
+  const validSet = new Set([primaryModel, ...fallbacks]);
   const ordered = [
-    lastWorkingGeminiModel,
+    lastWorkingGeminiModel && validSet.has(lastWorkingGeminiModel) ? lastWorkingGeminiModel : null,
     primaryModel,
-    configuredSingleFallback,
-    ...configuredMultiFallbacks,
-    ...defaultFallbacks
+    ...fallbacks
   ].filter(Boolean);
 
   return {
     primaryModel,
+    fallbacks,
     models: [...new Set(ordered)]
   };
+}
+
+export function getGeminiVerifierModel() {
+  const configured = (process.env.GEMINI_VERIFIER_MODEL || '').trim();
+  if (configured && !/preview/i.test(configured)) return configured;
+  return 'gemini-3.1-flash-lite';
 }
 
 export function resetAiRuntimeState() {
   cacheStore.clear();
   rateLimitStore.clear();
   inFlightPaperRequests.clear();
+  clearCurriculumCache();
   lastWorkingGeminiModel = null;
 }
 
@@ -195,9 +212,9 @@ function isTimeoutOrNetworkError(err) {
 }
 
 // -------------------------------------------------------------
-// 1. Google Gemini Provider (Retries + Exponential Backoff + Jitter + Model Fallback)
+// 1. Google Gemini Provider (Retries + Exponential Backoff + Jitter + Verified Model Routing)
 // -------------------------------------------------------------
-async function callGemini(prompt, systemInstruction = '') {
+async function callGemini(prompt, systemInstruction = '', callOpts = {}) {
   if (!isProviderConfigured('gemini')) {
     const err = new Error('GEMINI_API_KEY is not configured');
     err.status = 401;
@@ -207,9 +224,15 @@ async function callGemini(prompt, systemInstruction = '') {
   }
 
   const apiKey = process.env.GEMINI_API_KEY.trim();
-  const { primaryModel, models: modelChain } = getGeminiModelChain();
-  const maxAttempts = getMaxRetriesPerModel();
-  const timeoutMs = getRequestTimeoutMs();
+  const { primaryModel, models: defaultChain } = getGeminiModelChain();
+  const modelChain = callOpts.modelOverride
+    ? [...new Set([callOpts.modelOverride, ...defaultChain])]
+    : defaultChain;
+  const maxAttempts = callOpts.maxAttempts || getMaxRetriesPerModel();
+  const timeoutMs = callOpts.timeoutMs || getRequestTimeoutMs();
+  const maxOutputTokens = callOpts.maxOutputTokens || 16384;
+  const temperature = typeof callOpts.temperature === 'number' ? callOpts.temperature : 0.25;
+  const thinkingLevel = callOpts.thinkingLevel || 'minimal';
 
   let lastError = null;
   let totalAttempts = 0;
@@ -217,7 +240,7 @@ async function callGemini(prompt, systemInstruction = '') {
   for (const model of modelChain) {
     // Strictly send the API key in x-goog-api-key header, NEVER in URL query param
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    let useMinimalThinking = true;
+    let useThinkingConfig = true;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       totalAttempts++;
@@ -230,10 +253,10 @@ async function callGemini(prompt, systemInstruction = '') {
             }
           ],
           generationConfig: {
-            temperature: 0.3,
-            maxOutputTokens: 32768,
+            temperature,
+            maxOutputTokens,
             responseMimeType: 'application/json',
-            ...(useMinimalThinking ? { thinkingConfig: { thinkingLevel: 'minimal' } } : {})
+            ...(useThinkingConfig ? { thinkingConfig: { thinkingLevel } } : {})
           }
         };
 
@@ -254,8 +277,8 @@ async function callGemini(prompt, systemInstruction = '') {
         });
 
         // Some models reject thinkingConfig with 400 — retry once without it
-        if (response.status === 400 && useMinimalThinking) {
-          useMinimalThinking = false;
+        if (response.status === 400 && useThinkingConfig) {
+          useThinkingConfig = false;
           attempt--;
           totalAttempts--;
           continue;
@@ -1188,10 +1211,17 @@ async function generateSubjectBatch({
   const hardCount = Math.round((batchTotalQ * hardPct) / 100);
   const medCount = Math.max(0, batchTotalQ - easyCount - hardCount);
 
-  const systemInstruction = `You are an expert academic examiner and question paper developer for ${syllabus}.
-First review the Pre-Generation Requirement Analysis carefully, then create original, accurate examination questions strictly aligned with Class ${classLevel}, Subject ${subject}, Board ${syllabus}.
-Return ONLY valid JSON matching the exact schema requested. No markdown fences or extra text.
-Keep explanations and markingCriteria crisp and concise (1-2 sentences each) so output stays compact and fast.`;
+  const systemInstruction = `You are an expert academic examiner for ${syllabus}.
+First review the Pre-Generation Requirement Analysis, then create original, unambiguous, syllabus-accurate questions for Class ${classLevel}, Subject ${subject}, Board ${syllabus}.
+Strict Academic Rules:
+- Every question MUST strictly match Class ${classLevel}, ${syllabus}, ${subject}, and the selected chapters.
+- Scientific terminology, formulas, SI units, balanced equations, and numerical arithmetic MUST be 100% verified before selecting correctAnswer.
+- Every MCQ MUST have 4 distinct, plausible options and EXACTLY ONE correct answer matching correctAnswer ("A", "B", "C", or "D").
+- NEVER invent official board question tags (e.g., "[NEET 2023]", "(CBSE 2024)") or claim generated questions are previous-year questions.
+- Avoid repeating or rephrasing the same concept twice.
+Return ONLY valid JSON matching the requested schema. Keep explanations concise (1-2 crisp lines with exact formula & calculation).`;
+
+  const dynamicMaxTokens = Math.min(16384, Math.max(2400, batchTotalQ * 480));
 
   let prompt = `Create examination questions for Class: ${classLevel}, Subject: ${subject}, Board: ${syllabus}.\n`;
   if (selectedChapters.length > 0) {
@@ -1245,7 +1275,7 @@ Keep explanations and markingCriteria crisp and concise (1-2 sentences each) so 
 
   const invokeProvider = async (provider) => {
     const res = provider === 'gemini'
-      ? await callGemini(prompt, systemInstruction)
+      ? await callGemini(prompt, systemInstruction, { maxOutputTokens: dynamicMaxTokens })
       : await callGroq(prompt, systemInstruction);
     const parsed = parseQuestionsJson(res.text);
     const validated = validateGeneratedQuestions(parsed, subject, selectedChapters);
@@ -1580,10 +1610,25 @@ export function analyzePaperRequirements(config = {}) {
     directives.push(`MARKING RUBRIC: Provide explicit point-by-point mark splits in "markingCriteria" summing to each question's marks.`);
   }
 
+  const examBlueprint = getExamBlueprint(syllabus, grade);
+  const grounding = buildCurriculumGrounding({
+    standard: grade,
+    syllabus,
+    subjects,
+    chapters: normalizedChapters,
+    selectedResources
+  });
+
+  if (examBlueprint.negativeMarking?.enabled) {
+    directives.push(`NEGATIVE MARKING (${examBlueprint.normalizedBoard}): ${examBlueprint.negativeMarking.label}. Ensure every MCQ has 1 indisputable single-correct option.`);
+  }
+
   return {
     analyzedAt: new Date().toISOString(),
     classLevel: grade,
     board: syllabus,
+    examBlueprint,
+    grounding,
     pattern,
     subjects,
     selectedChapters: normalizedChapters,
@@ -1611,123 +1656,161 @@ export function analyzePaperRequirements(config = {}) {
       includeMarkingScheme: options?.includeMarkingScheme !== false,
       shuffleOptions: Boolean(options?.shuffleOptions)
     },
-    summary: `Analyzed ${syllabus} ${grade} (${subjects.join(', ')}) • ${totalQuestions} questions / ${targetMarks} marks in ${targetDuration} min • Difficulty ${easyPct}/${medPct}/${hardPct}%${inst ? ' • Custom teacher instructions applied' : ''}`
+    summary: `Analyzed ${examBlueprint.normalizedBoard} ${grade} (${subjects.join(', ')}) • ${totalQuestions} questions / ${targetMarks} marks in ${targetDuration} min • Difficulty ${easyPct}/${medPct}/${hardPct}%${inst ? ' • Custom teacher instructions applied' : ''}`
   };
 }
 
 // -------------------------------------------------------------
-// Auto-Balanced Distribution Algorithm
+// Auto-Balanced Distribution Algorithm (Board-Blueprint Driven)
 // -------------------------------------------------------------
 export function computeAutoDistribution(totalMarks = 80, teacherInstructions = '', syllabus = '') {
-  const target = Math.max(5, parseInt(totalMarks, 10) || 80);
-  const inst = (teacherInstructions || '').toLowerCase();
-  const board = (syllabus || '').toLowerCase();
+  return buildBoardAutoDistribution(totalMarks, syllabus, teacherInstructions);
+}
 
-  // NEET / JEE objective entrance exam pattern (4 marks per MCQ)
-  if ((board.includes('neet') || board.includes('jee')) && !/subjective|descriptive|long answer/i.test(inst)) {
-    const fourMarkCount = Math.max(1, Math.floor(target / 4));
-    const remainder = target - fourMarkCount * 4;
-    return {
-      mcq: { enabled: true, count: fourMarkCount, marksPerQ: 4 },
-      assertionReason: { enabled: remainder > 0, count: remainder > 0 ? 1 : 0, marksPerQ: remainder > 0 ? remainder : 4 },
-      fillInBlanks: { enabled: false, count: 0, marksPerQ: 1 },
-      veryShort: { enabled: false, count: 0, marksPerQ: 2 },
-      shortAnswer: { enabled: false, count: 0, marksPerQ: 3 },
-      longAnswer: { enabled: false, count: 0, marksPerQ: 5 },
-      numerical: { enabled: false, count: 0, marksPerQ: 4 },
-      caseBased: { enabled: false, count: 0, marksPerQ: 4 }
-    };
-  }
-
-  // If user explicitly instructed "only mcqs"
-  if (/only\s*(mcq|multiple choice)/i.test(inst)) {
-    return {
-      mcq: { enabled: true, count: target, marksPerQ: 1 },
-      assertionReason: { enabled: false, count: 0, marksPerQ: 1 },
-      fillInBlanks: { enabled: false, count: 0, marksPerQ: 1 },
-      veryShort: { enabled: false, count: 0, marksPerQ: 2 },
-      shortAnswer: { enabled: false, count: 0, marksPerQ: 3 },
-      longAnswer: { enabled: false, count: 0, marksPerQ: 5 },
-      numerical: { enabled: false, count: 0, marksPerQ: 3 },
-      caseBased: { enabled: false, count: 0, marksPerQ: 4 }
-    };
-  }
-
-  const wantsNumericals = /numerical/i.test(inst);
-  let mcqCount = 0;
-  let arCount = 0;
-  let vsCount = 0;
-  let saCount = 0;
-  let laCount = 0;
-  let numCount = 0;
-  let caseCount = 0;
-
-  if (target <= 25) {
-    mcqCount = Math.max(2, Math.floor(target * 0.25));
-    vsCount = Math.max(1, Math.floor((target - mcqCount) * 0.4 / 2));
-    saCount = Math.max(1, Math.floor((target - mcqCount - vsCount * 2) / 3));
-  } else if (target <= 45) {
-    mcqCount = 8;
-    arCount = 2;
-    vsCount = 4;
-    saCount = 4;
-    laCount = 2;
-  } else if (target <= 65) {
-    mcqCount = 10;
-    arCount = 2;
-    vsCount = 5;
-    saCount = 6;
-    laCount = 2;
-    caseCount = 2;
-  } else if (target <= 85) {
-    mcqCount = 16;
-    arCount = 4;
-    vsCount = 6;
-    saCount = 7;
-    laCount = 3;
-    caseCount = 3;
-  } else {
-    mcqCount = Math.floor(target * 0.2);
-    arCount = 4;
-    vsCount = Math.floor((target * 0.16) / 2);
-    saCount = Math.floor((target * 0.24) / 3);
-    laCount = Math.floor((target * 0.20) / 5);
-    caseCount = Math.floor((target * 0.16) / 4);
-  }
-
-  // If teacher explicitly asked for numericals in non-MCQ boards, convert part of short answers into Numerical problems
-  if (wantsNumericals && saCount >= 2) {
-    numCount = Math.max(2, Math.ceil(saCount / 2));
-    saCount = Math.max(0, saCount - numCount);
-  }
-
-  // Exact balance adjustment
-  let currentSum = mcqCount * 1 + arCount * 1 + vsCount * 2 + saCount * 3 + numCount * 3 + laCount * 5 + caseCount * 4;
-  let diff = target - currentSum;
-
-  if (diff > 0) {
-    mcqCount += diff;
-  } else if (diff < 0) {
-    let excess = Math.abs(diff);
-    if (mcqCount >= excess + 2) {
-      mcqCount -= excess;
-    } else {
-      while (excess >= 3 && saCount > 1) { saCount--; excess -= 3; }
-      while (excess >= 2 && vsCount > 1) { vsCount--; excess -= 2; }
-      if (excess > 0 && mcqCount > excess) mcqCount -= excess;
+// -------------------------------------------------------------
+// Targeted Batch Numerical Verification (Higher-Reasoning Verifier)
+// Verifies complex numerical calculations & answers in 1 fast call.
+// Never silently modifies an answer without validation.
+// -------------------------------------------------------------
+export async function verifyComplexNumericalsBatch(questions = [], syllabus = 'CBSE') {
+  const candidates = [];
+  questions.forEach((q, idx) => {
+    if (isNumericalQuestion(q)) {
+      candidates.push({
+        qIndex: idx,
+        qNumber: q.qNumber || idx + 1,
+        subject: q.subject,
+        chapter: q.chapter,
+        type: q.type,
+        question: q.question,
+        options: q.options || [],
+        correctAnswer: q.correctAnswer,
+        explanation: q.explanation
+      });
     }
+  });
+
+  if (candidates.length === 0) {
+    return { status: 'NO_NUMERICALS', checkedCount: 0, issues: [] };
+  }
+  if (!isProviderConfigured('gemini') || process.env.AI_ENABLE_NUMERICAL_VERIFIER === 'false') {
+    return { status: 'SKIPPED', checkedCount: 0, issues: [] };
   }
 
-  return {
-    mcq: { enabled: mcqCount > 0, count: Math.max(0, mcqCount), marksPerQ: 1 },
-    assertionReason: { enabled: arCount > 0, count: Math.max(0, arCount), marksPerQ: 1 },
-    fillInBlanks: { enabled: false, count: 0, marksPerQ: 1 },
-    veryShort: { enabled: vsCount > 0, count: Math.max(0, vsCount), marksPerQ: 2 },
-    shortAnswer: { enabled: saCount > 0, count: Math.max(0, saCount), marksPerQ: 3 },
-    longAnswer: { enabled: laCount > 0, count: Math.max(0, laCount), marksPerQ: 5 },
-    numerical: { enabled: numCount > 0, count: Math.max(0, numCount), marksPerQ: 3 },
-    caseBased: { enabled: caseCount > 0, count: Math.max(0, caseCount), marksPerQ: 4 }
-  };
+  // Cap at 6 numerical questions per verification call for latency discipline
+  const subset = candidates.slice(0, 6);
+  const prompt = `Independently re-solve each ${syllabus} numerical question below using exact physics/chemistry/math formulas and SI units.
+Check if the declared "correctAnswer" and "explanation" are mathematically accurate and unambiguous.
+Return ONLY JSON:
+{
+  "results": [
+    { "qNumber": 1, "isCorrect": true, "reason": "" }
+  ]
+}
+Questions to verify:
+${JSON.stringify(subset)}`;
+
+  try {
+    const res = await callGemini(
+      prompt,
+      'You are a strict STEM numerical examiner. Re-calculate every formula and unit independently. Flag isCorrect=false ONLY for genuine calculation, formula, unit, or answer-key errors. Return ONLY JSON.',
+      {
+        modelOverride: getGeminiVerifierModel(),
+        thinkingLevel: 'low',
+        maxOutputTokens: 1024,
+        timeoutMs: 12000,
+        maxAttempts: 1,
+        temperature: 0.1
+      }
+    );
+    const clean = String(res.text || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    const parsed = JSON.parse(clean);
+    const rows = Array.isArray(parsed?.results) ? parsed.results : [];
+    const issues = [];
+    for (const row of rows) {
+      if (row && row.isCorrect === false) {
+        const match = subset.find(c => c.qNumber === Number(row.qNumber));
+        if (match) {
+          issues.push({
+            qIndex: match.qIndex,
+            qNumber: match.qNumber,
+            reason: String(row.reason || 'Numerical calculation or answer key error detected by verifier.')
+          });
+        }
+      }
+    }
+    return { status: 'VERIFIED', verifierModel: res.model, checkedCount: subset.length, issues };
+  } catch (err) {
+    console.warn(`⚠️ [AI Numerical Verifier] Skipped due to transient verifier error: ${redactSecrets(err.message)}`);
+    return { status: 'SKIPPED_TRANSIENT', checkedCount: 0, issues: [] };
+  }
+}
+
+// -------------------------------------------------------------
+// Targeted Single-Question Repair (Never regenerates entire paper)
+// -------------------------------------------------------------
+async function repairSingleQuestion({
+  failedQuestion,
+  reasons,
+  existingStems = [],
+  classLevel,
+  syllabus,
+  selectedChapters = []
+}) {
+  const isMcq = /mcq|assertion/i.test(failedQuestion.type || '');
+  const chapter = selectedChapters.length > 0
+    ? (selectedChapters.includes(failedQuestion.chapter) ? failedQuestion.chapter : selectedChapters[0])
+    : (failedQuestion.chapter || 'Core Concepts');
+
+  const prompt = `Regenerate ONE completely accurate replacement ${syllabus} Class ${classLevel} ${failedQuestion.subject || ''} question.
+Chapter (MUST match strictly): ${chapter}
+Question Type: ${failedQuestion.type} | Marks: ${failedQuestion.marks} | Difficulty: ${failedQuestion.difficulty || 'Medium'}
+Previous Question FAILED validation due to: ${reasons.join('; ')}
+Existing question stems already in the paper (DO NOT repeat or paraphrase any of these):
+${existingStems.slice(0, 12).map((s, i) => `- ${s.slice(0, 110)}`).join('\n')}
+
+Rules:
+- Strictly match Class ${classLevel}, ${syllabus}, Chapter "${chapter}".
+- Verify all calculations, formulas, and SI units.
+- For MCQ: provide 4 distinct options and set correctAnswer to exact single letter "A", "B", "C", or "D".
+- Never claim the question is from a previous year board exam.
+
+Return ONLY valid JSON:
+{
+  "subject": "${failedQuestion.subject || 'Physics'}",
+  "type": "${failedQuestion.type}",
+  "marks": ${failedQuestion.marks},
+  "chapter": "${chapter}",
+  "question": "Clear unambiguous replacement question",
+  "options": ${isMcq ? '["Distinct Option 1", "Distinct Option 2", "Distinct Option 3", "Distinct Option 4"]' : '[]'},
+  "correctAnswer": "${isMcq ? 'A' : 'Accurate complete answer'}",
+  "explanation": "Verified step-by-step calculation/reasoning",
+  "markingCriteria": "Concise mark breakdown summing to ${failedQuestion.marks}",
+  "difficulty": "${failedQuestion.difficulty || 'Medium'}"
+}`;
+
+  const res = await callGemini(
+    prompt,
+    'You are a strict academic examiner repairing a single flagged question. Return ONLY valid JSON.',
+    { maxOutputTokens: 1024, timeoutMs: 18000, maxAttempts: 2, temperature: 0.2 }
+  );
+  const clean = String(res.text || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  const parsed = JSON.parse(clean);
+  const validated = validateGeneratedQuestions([parsed], failedQuestion.subject || 'Physics', selectedChapters);
+  const candidate = validated[0];
+  if (!candidate) return null;
+
+  // Verify replacement deterministically before accepting (never silently accept unverified repair!)
+  if (isMcq) {
+    const check = resolveMcqCorrectAnswer(candidate);
+    if (!check.valid) return null;
+    candidate.correctAnswer = check.letter;
+  }
+  candidate.marks = failedQuestion.marks;
+  candidate.section = failedQuestion.section;
+  candidate.qNumber = failedQuestion.qNumber;
+  candidate.id = failedQuestion.id;
+  return candidate;
 }
 
 // -------------------------------------------------------------
@@ -1921,7 +2004,9 @@ export async function generateMultiSubjectPaper(config, userId) {
   }
 
   const generationPromise = (async () => {
-    // STEP 1: Analyze all user requirements BEFORE generating any question
+    const tTotalStart = Date.now();
+    // STEP 1: Deterministic Requirement Analysis + Exam Blueprint + Cached Curriculum Grounding (0ms AI overhead)
+    const tAnalysisStart = Date.now();
     const requirementAnalysis = analyzePaperRequirements({
       standard,
       syllabus,
@@ -1937,10 +2022,12 @@ export async function generateMultiSubjectPaper(config, userId) {
       teacherInstructions,
       selectedResources
     });
-    console.log(`[AI Requirement Analysis] ${requirementAnalysis.summary}`);
+    const analysisMs = Date.now() - tAnalysisStart;
+    const examBlueprint = requirementAnalysis.examBlueprint;
+    const grounding = requirementAnalysis.grounding;
+    console.log(`[AI Requirement Analysis] (${analysisMs}ms) ${requirementAnalysis.summary}`);
 
     const subjectCount = subjects.length;
-    const sectionsBySubject = [];
     let isAnyMock = false;
     let anyFallbackUsed = false;
     let finalProvider = primaryProvider;
@@ -1970,45 +2057,152 @@ export async function generateMultiSubjectPaper(config, userId) {
       }
     });
 
-    for (let sIdx = 0; sIdx < subjects.length; sIdx++) {
-      const subject = subjects[sIdx];
-      const subjectDistribution = perSubjectDistributions[sIdx];
-      if (Object.keys(subjectDistribution).length === 0) continue;
-
-      const subjectChapters = chapters[subject] || [];
-
-      console.log(`[AI Provider] Initiating generation call for subject: "${subject}" (Class: ${standard}, Board: ${syllabus})`);
-      const subjectResult = await generateSubjectSection({
+    // STEP 2: Concurrent multi-subject generation (controlled concurrency = 2 subjects in parallel, deterministic ordering preserved)
+    const tGenStart = Date.now();
+    const subjectTasks = subjects
+      .map((subject, sIdx) => ({
+        sIdx,
         subject,
-        chapters: subjectChapters,
-        classLevel: standard,
-        syllabus,
-        distribution: subjectDistribution,
-        difficultyMix: difficulty,
-        teacherInstructions,
-        groundedContext,
-        requirementAnalysis
-      });
+        subjectDistribution: perSubjectDistributions[sIdx],
+        subjectChapters: chapters[subject] || []
+      }))
+      .filter(t => Object.keys(t.subjectDistribution).length > 0);
 
-      if (subjectResult.isMock) {
-        isAnyMock = true;
+    const sectionsBySubject = new Array(subjectTasks.length);
+    const subjectConcurrency = Math.min(2, subjectTasks.length);
+    let subjectCursor = 0;
+
+    const runSubjectWorker = async () => {
+      while (subjectCursor < subjectTasks.length) {
+        const idx = subjectCursor++;
+        const task = subjectTasks[idx];
+        console.log(`[AI Provider] Initiating generation call for subject: "${task.subject}" (Class: ${standard}, Board: ${syllabus})`);
+        sectionsBySubject[idx] = await generateSubjectSection({
+          subject: task.subject,
+          chapters: task.subjectChapters,
+          classLevel: standard,
+          syllabus,
+          distribution: task.subjectDistribution,
+          difficultyMix: difficulty,
+          teacherInstructions,
+          groundedContext,
+          requirementAnalysis
+        });
       }
-      if (subjectResult.fallbackUsed) {
-        anyFallbackUsed = true;
-      }
+    };
+
+    await Promise.all(Array.from({ length: subjectConcurrency }, runSubjectWorker));
+    const generationMs = Date.now() - tGenStart;
+
+    for (const subjectResult of sectionsBySubject) {
+      if (!subjectResult) continue;
+      if (subjectResult.isMock) isAnyMock = true;
+      if (subjectResult.fallbackUsed) anyFallbackUsed = true;
       finalProvider = subjectResult.provider;
       finalModel = subjectResult.model;
-
-      sectionsBySubject.push(subjectResult);
     }
 
-    // Flatten all questions across subjects
+    // Flatten all questions across subjects in deterministic order
     let allQuestions = [];
     sectionsBySubject.forEach(s => {
-      allQuestions = allQuestions.concat(s.questions || []);
+      if (s) allQuestions = allQuestions.concat(s.questions || []);
     });
 
-    // Optional deterministic option shuffle if requested in Step 9 options
+    // Assign section letters (Section A: MCQs/Fill, Section B: Very Short, Section C: Short, Section D: Long/Numerical, Section E: Case-Based)
+    allQuestions.forEach(q => {
+      const t = (q.type || '').toLowerCase();
+      if (t.includes('mcq') || t.includes('assertion')) q.section = 'A';
+      else if (t.includes('fill') && examBlueprint?.normalizedBoard === 'State Board') q.section = 'A';
+      else if (t.includes('fill') || t.includes('very short')) q.section = 'B';
+      else if (t.includes('short')) q.section = 'C';
+      else if (t.includes('long') || t.includes('numerical')) q.section = 'D';
+      else if (t.includes('case')) q.section = 'E';
+      else q.section = 'A';
+    });
+
+    // Sort questions by Section order: A -> B -> C -> D -> E (deterministic)
+    const sectionOrder = { 'A': 1, 'B': 2, 'C': 3, 'D': 4, 'E': 5 };
+    allQuestions.sort((a, b) => (sectionOrder[a.section] || 9) - (sectionOrder[b.section] || 9));
+
+    // DETERMINISTIC MARKS VALIDATION: Enforce that sum of all question marks strictly equals totalMarks
+    allQuestions = enforceExactMarks(allQuestions, totalMarks);
+
+    // Renumber questions 1..N
+    allQuestions.forEach((q, idx) => {
+      q.qNumber = idx + 1;
+      q.id = `q_${idx + 1}`;
+    });
+
+    // STEP 3: Post-Generation Intelligent Quality Verification + Optional Targeted Numerical Verification + Single-Question Repair
+    const tVerifyStart = Date.now();
+    const hasUploadedPyq = (selectedResources || []).some(r => r.documentType === 'previous_year_paper');
+    let numericalCheck = { status: 'SKIPPED', checkedCount: 0, issues: [] };
+    if (!isAnyMock && process.env.AI_ENABLE_NUMERICAL_VERIFIER !== 'false') {
+      numericalCheck = await verifyComplexNumericalsBatch(allQuestions, syllabus);
+    }
+
+    let qualityReport = verifyPaperQuality({
+      questions: allQuestions,
+      subjects,
+      chapters,
+      totalMarks,
+      syllabus,
+      difficulty,
+      examBlueprint,
+      hasUploadedPyq,
+      teacherInstructions,
+      externalNumericalIssues: numericalCheck.issues
+    });
+    const verificationMs = Date.now() - tVerifyStart;
+
+    // Targeted Single-Question Repair: regenerate ONLY failed/duplicate questions (max 3), never whole paper
+    const tRepairStart = Date.now();
+    let repairedCount = 0;
+    if (!isAnyMock && qualityReport.repairQuestionIndices.length > 0 && isProviderConfigured('gemini')) {
+      const toRepair = qualityReport.repairQuestionIndices.slice(0, 3);
+      const existingStems = allQuestions.map(q => q.question);
+
+      await Promise.all(toRepair.map(async (qIdx) => {
+        const failedQ = allQuestions[qIdx];
+        if (!failedQ) return;
+        const reasons = qualityReport.repairReasonsByIndex[qIdx] || ['Academic accuracy check failed'];
+        const subjChaps = chapters[failedQ.subject] || [];
+        try {
+          const replacement = await repairSingleQuestion({
+            failedQuestion: failedQ,
+            reasons,
+            existingStems: existingStems.filter((_, i) => i !== qIdx),
+            classLevel: standard,
+            syllabus,
+            selectedChapters: subjChaps
+          });
+          if (replacement) {
+            allQuestions[qIdx] = replacement;
+            repairedCount++;
+          }
+        } catch (repErr) {
+          console.warn(`⚠️ [AI Targeted Repair] Could not repair Q${failedQ.qNumber}: ${redactSecrets(repErr.message)}`);
+        }
+      }));
+
+      // Re-run deterministic verification after repairs (never silently accept unverified repair!)
+      if (repairedCount > 0) {
+        qualityReport = verifyPaperQuality({
+          questions: allQuestions,
+          subjects,
+          chapters,
+          totalMarks,
+          syllabus,
+          difficulty,
+          examBlueprint,
+          hasUploadedPyq,
+          teacherInstructions
+        });
+      }
+    }
+    const repairMs = Date.now() - tRepairStart;
+
+    // Optional deterministic option shuffle if requested in Step 9 options (applied AFTER verification so keys remain exact)
     if (options?.shuffleOptions) {
       const letters = ['A', 'B', 'C', 'D'];
       allQuestions.forEach((q, qIdx) => {
@@ -2026,29 +2220,14 @@ export async function generateMultiSubjectPaper(config, userId) {
       });
     }
 
-    // Assign section letters (Section A: MCQs, Section B: Very Short, Section C: Short, Section D: Long, Section E: Case-Based)
-    allQuestions.forEach(q => {
-      const t = (q.type || '').toLowerCase();
-      if (t.includes('mcq') || t.includes('assertion')) q.section = 'A';
-      else if (t.includes('fill') || t.includes('very short')) q.section = 'B';
-      else if (t.includes('short')) q.section = 'C';
-      else if (t.includes('long') || t.includes('numerical')) q.section = 'D';
-      else if (t.includes('case')) q.section = 'E';
-      else q.section = 'A';
-    });
-
-    // Sort questions by Section order: A -> B -> C -> D -> E
-    const sectionOrder = { 'A': 1, 'B': 2, 'C': 3, 'D': 4, 'E': 5 };
-    allQuestions.sort((a, b) => (sectionOrder[a.section] || 9) - (sectionOrder[b.section] || 9));
-
-    // DETERMINISTIC MARKS VALIDATION: Enforce that sum of all question marks strictly equals totalMarks
-    allQuestions = enforceExactMarks(allQuestions, totalMarks);
-
-    // Renumber questions 1..N
-    allQuestions.forEach((q, idx) => {
-      q.qNumber = idx + 1;
-      q.id = `q_${idx + 1}`;
-    });
+    // Attach verifier telemetry into qualityReport
+    qualityReport.numericalVerifier = {
+      status: numericalCheck.status,
+      verifierModel: numericalCheck.verifierModel || null,
+      checkedCount: numericalCheck.checkedCount,
+      issuesFound: numericalCheck.issues.length
+    };
+    qualityReport.repairedQuestionsCount = repairedCount;
 
     // Assemble full paper Markdown, Answer Key Markdown, and Step-by-Step Marking Scheme Markdown
     const schoolName = options.schoolName || 'QELVORA SCHOOL CRM';
@@ -2091,8 +2270,15 @@ export async function generateMultiSubjectPaper(config, userId) {
       const secQs = allQuestions.filter(q => q.section === secKey);
       paperMd += `${instNum++}. **Section ${secKey}** consists of ${secQs.length} ${sectionMeta[secKey].desc} carrying **${getMarksBadge(secQs)}**.\n`;
     });
-    paperMd += `${instNum++}. All questions are compulsory. However, an internal choice in some questions has been provided.\n`;
-    paperMd += `${instNum++}. Use of calculators or electronic devices is strictly prohibited.\n\n`;
+    if (examBlueprint?.examInstructions?.length > 0) {
+      examBlueprint.examInstructions.forEach(line => {
+        paperMd += `${instNum++}. ${line}\n`;
+      });
+      paperMd += `\n`;
+    } else {
+      paperMd += `${instNum++}. All questions are compulsory. However, an internal choice in some questions has been provided.\n`;
+      paperMd += `${instNum++}. Use of calculators or electronic devices is strictly prohibited.\n\n`;
+    }
     paperMd += `---\n\n`;
 
     // 2. ANSWER KEY HEADER
@@ -2184,6 +2370,7 @@ export async function generateMultiSubjectPaper(config, userId) {
     answerKeyMd += footerSourceNote;
     markingSchemeMd += footerSourceNote;
 
+    const totalMs = Date.now() - tTotalStart;
     const result = {
       success: true,
       id: uniqueId,
@@ -2198,9 +2385,22 @@ export async function generateMultiSubjectPaper(config, userId) {
         teacherInstructions: teacherInstructions || '',
         totalMarks,
         durationMinutes,
-        options: requirementAnalysis.optionsApplied
+        options: requirementAnalysis.optionsApplied,
+        examBlueprint,
+        grounding,
+        qualityReport
       },
       requirementAnalysis,
+      examBlueprint,
+      grounding,
+      qualityReport,
+      timings: {
+        analysisMs,
+        generationMs,
+        verificationMs,
+        repairMs,
+        totalMs
+      },
       provider: finalProvider,
       model: finalModel,
       fallbackUsed: anyFallbackUsed,
@@ -2214,7 +2414,7 @@ export async function generateMultiSubjectPaper(config, userId) {
       createdAt: new Date().toISOString()
     };
 
-    if (!isAnyMock) {
+    if (!isAnyMock && qualityReport.readyForPublication) {
       setCachedResponse(requestHash, result);
     }
 

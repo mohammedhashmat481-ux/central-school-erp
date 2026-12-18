@@ -72,6 +72,16 @@ function makeErrorResponse(status, bodyText, extraHeaders = {}) {
 }
 
 function sampleQuestions(subject, chapters, count = 4, marks = 4) {
+  const distinctStems = [
+    'Which physical property primarily determines the fundamental frequency of a vibrating air column in an open organ pipe?',
+    'Explain how constructive interference produces loudness maxima during acoustic beats between two tuning forks.',
+    'Identify the key relationship governing wave speed, wavelength, and periodic oscillation in elastic media.',
+    'What happens to the apparent pitch heard by a stationary observer when a siren moves rapidly away?',
+    'Describe the molecular interaction responsible for colligative boiling point elevation in dilute ionic mixtures.',
+    'How does electrode potential shift when electrolyte molar concentration increases according to Nernst theory?',
+    'State why transverse light waves exhibit polarization whereas longitudinal pressure waves do not.',
+    'Which factor controls critical angle magnitude during total internal reflection across optical glass boundaries?'
+  ];
   return Array.from({ length: count }, (_, idx) => {
     const ch = chapters[idx % chapters.length];
     return {
@@ -81,8 +91,8 @@ function sampleQuestions(subject, chapters, count = 4, marks = 4) {
       marks,
       subject,
       chapter: ch,
-      question: `(${subject} - ${ch}) Sample concept question #${idx + 1} for examination verification?`,
-      options: ['Option Alpha', 'Option Beta', 'Option Gamma', 'Option Delta'],
+      question: `[${subject} / ${ch}] ${distinctStems[idx % distinctStems.length]}`,
+      options: ['Velocity factor', 'Frequency shift', 'Amplitude decay', 'Phase inversion'],
       correctAnswer: 'A',
       explanation: `Step-by-step derivation based on ${ch} principles.`,
       markingCriteria: `${marks} Marks for selecting the correct option.`,

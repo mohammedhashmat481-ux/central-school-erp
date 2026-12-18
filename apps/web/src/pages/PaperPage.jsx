@@ -1947,23 +1947,99 @@ export default function PaperPage() {
                     </div>
                   </div>
 
-                  {/* Pre-Generation AI Requirement Analysis Summary Banner */}
-                  {paperResult.requirementAnalysis && (
-                    <div className="bg-indigo-50/60 border-b border-indigo-200/80 px-6 py-2.5 text-[11px] text-indigo-950 no-print space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-extrabold flex items-center gap-1.5 text-indigo-900">
-                          <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                          Pre-Generation AI Requirement Analysis Verified
-                        </span>
-                        <span className="text-[10px] font-semibold text-indigo-700">
-                          {paperResult.requirementAnalysis.summary}
-                        </span>
-                      </div>
-                      {paperResult.requirementAnalysis.teacherInstructions && (
-                        <p className="text-[10px] text-indigo-800">
-                          <strong>Applied Instructions:</strong> {paperResult.requirementAnalysis.teacherInstructions}
-                        </p>
+                  {/* Pre-Generation AI Requirement Analysis + Quality Verification & Grounding Panel */}
+                  {(paperResult.requirementAnalysis || paperResult.qualityReport) && (
+                    <div className="bg-slate-50 border-b border-slate-200 px-6 py-3 text-[11px] no-print space-y-2">
+                      {paperResult.qualityReport?.blockedForPublication && (
+                        <div className="bg-red-50 border border-red-300 text-red-900 px-3 py-2 rounded-xl space-y-1">
+                          <p className="font-black text-xs flex items-center gap-1.5">
+                            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                            Publication Blocked: {paperResult.qualityReport.criticalFailures.length} Critical Accuracy Issue(s) Detected
+                          </p>
+                          <ul className="list-disc pl-5 text-[10px] space-y-0.5">
+                            {paperResult.qualityReport.criticalFailures.slice(0, 5).map((f, idx) => (
+                              <li key={idx}>
+                                {f.qNumber ? `Q${f.qNumber}: ` : ''}{f.message}
+                              </li>
+                            ))}
+                          </ul>
+                          <p className="text-[10px] font-semibold text-red-700">
+                            Switch to Question Editor to correct or regenerate the flagged question(s) before printing.
+                          </p>
+                        </div>
                       )}
+
+                      {paperResult.qualityReport && (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                              paperResult.qualityReport.blockedForPublication
+                                ? 'bg-red-100 text-red-800 border-red-300'
+                                : paperResult.qualityReport.verificationStatus === 'REVIEW_RECOMMENDED'
+                                  ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                  : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                            }`}>
+                              {paperResult.qualityReport.blockedForPublication
+                                ? 'Needs Correction'
+                                : paperResult.qualityReport.verificationStatus === 'REVIEW_RECOMMENDED'
+                                  ? 'Review Recommended'
+                                  : 'Automated Checks Passed'}
+                            </span>
+                            <span className="text-slate-600 font-medium">
+                              {paperResult.qualityReport.statusMessage}
+                            </span>
+                          </div>
+                          {paperResult.timings?.totalMs && (
+                            <span className="text-[10px] font-mono text-slate-500">
+                              Generated in {(paperResult.timings.totalMs / 1000).toFixed(1)}s
+                              {paperResult.qualityReport.repairedQuestionsCount > 0
+                                ? ` · ${paperResult.qualityReport.repairedQuestionsCount} Q auto-repaired`
+                                : ''}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* 7 Independent Quality Scores */}
+                      {paperResult.qualityReport?.scores && (
+                        <div className="flex flex-wrap gap-1.5 text-[10px]">
+                          {[
+                            ['Curriculum', paperResult.qualityReport.scores.curriculumRelevance],
+                            ['Answers', paperResult.qualityReport.scores.answerCorrectness],
+                            ['Chapters', paperResult.qualityReport.scores.chapterCoverage],
+                            ['Marks', paperResult.qualityReport.scores.marksAccuracy],
+                            ['Difficulty', paperResult.qualityReport.scores.difficultyDistribution],
+                            ['Uniqueness', paperResult.qualityReport.scores.questionUniqueness],
+                            ['Format', paperResult.qualityReport.scores.formattingCompliance]
+                          ].map(([label, val]) => (
+                            <span
+                              key={label}
+                              className={`px-2 py-0.5 rounded border font-bold ${
+                                val >= 90
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : val >= 75
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-red-50 text-red-800 border-red-200'
+                              }`}
+                            >
+                              {label}: {val}%
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Grounding Disclosure & Requirement Summary */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-600 pt-1 border-t border-slate-200/70">
+                        <span>
+                          <strong className="text-slate-800">Grounding:</strong>{' '}
+                          {paperResult.grounding?.disclosure || paperResult.requirementAnalysis?.grounding?.disclosure || 'AI-generated using structured board syllabus — teacher review recommended.'}
+                        </span>
+                        {paperResult.requirementAnalysis?.teacherInstructions && (
+                          <span className="text-indigo-800 font-semibold">
+                            Instructions applied: {paperResult.requirementAnalysis.teacherInstructions}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   )}
 

@@ -784,29 +784,26 @@ export function getChaptersForCurriculum(standard = '10th', subject = 'Science',
   // 1. Exact board + grade + subject match
   const boardOverride = BOARD_SPECIFIC_OVERRIDES[normBoard]?.[grade]?.[subj];
   if (Array.isArray(boardOverride) && boardOverride.length > 0) {
-    return { grade, board: normBoard, lessons: boardOverride };
+    return { grade, board: normBoard, lessons: boardOverride, exactMatch: true, source: `${normBoard}_${grade}` };
   }
 
   // 2. Exact grade + subject match from CBSE/NCERT base catalog
   const baseMatch = BASE_CBSE_CHAPTERS[grade]?.[subj];
   if (Array.isArray(baseMatch) && baseMatch.length > 0) {
-    return { grade, board: normBoard, lessons: baseMatch };
+    return { grade, board: normBoard, lessons: baseMatch, exactMatch: true, source: `NCERT_${grade}` };
   }
 
-  // 3. Fallback within same grade (e.g., Science if unknown subject) or 10th for same subject
-  const fallbackSameSubject = BASE_CBSE_CHAPTERS['10th']?.[subj] || BASE_CBSE_CHAPTERS['12th']?.[subj];
-  if (Array.isArray(fallbackSameSubject) && fallbackSameSubject.length > 0) {
-    return { grade, board: normBoard, lessons: fallbackSameSubject };
-  }
-
+  // 3. Do NOT silently substitute chapters from another class — clearly flag exactMatch: false
   return {
     grade,
     board: normBoard,
+    exactMatch: false,
+    source: 'GENERIC_SUBJECT_TEMPLATE',
     lessons: [
-      `${subj} – Unit 1: Core Concepts`,
-      `${subj} – Unit 2: Principles & Theory`,
-      `${subj} – Unit 3: Applications & Problem Solving`,
-      `${subj} – Unit 4: Comprehensive Review`
+      `${subj} (Class ${grade}) – Unit 1: Core Concepts`,
+      `${subj} (Class ${grade}) – Unit 2: Principles & Theory`,
+      `${subj} (Class ${grade}) – Unit 3: Applications & Problem Solving`,
+      `${subj} (Class ${grade}) – Unit 4: Comprehensive Review`
     ]
   };
 }
