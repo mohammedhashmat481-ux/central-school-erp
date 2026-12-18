@@ -132,15 +132,15 @@ const QUESTION_TYPE_LABELS = {
 };
 
 const DEFAULT_SETTINGS = {
-  classLevel: '10th',
+  classLevel: '12th Science',
   syllabus: 'CBSE',
-  subjects: ['Physics', 'Chemistry'],
+  subjects: ['Physics'],
   chaptersBySubject: {},
   pattern: 'Standard Custom Pattern',
   totalMarks: 80,
   durationMinutes: 180,
-  schoolName: 'Sri Chaitanya Techno School',
-  paperTitle: 'Class 10 Mid-Term Diagnostic Assessment',
+  schoolName: 'Nalanda PU College',
+  paperTitle: 'Class 12th Science CBSE Examination',
   difficultyMix: { easy: 30, medium: 50, hard: 20 },
   options: {
     includeAnswerKey: true,
@@ -160,6 +160,25 @@ const DEFAULT_SETTINGS = {
   }
 };
 
+function isDefaultOrAutoPaperTitle(title = '') {
+  const t = String(title || '').trim();
+  if (!t) return true;
+  return (
+    t === 'Class 10 Mid-Term Diagnostic Assessment' ||
+    /^Class\s+.+\s+(CBSE|NEET|JEE|ICSE|State Board)\s+(Examination|Assessment|Test)$/i.test(t)
+  );
+}
+
+function buildAutoPaperTitle(classLevel, syllabus) {
+  return `Class ${classLevel} ${syllabus} Examination`;
+}
+
+function normalizeGradeKey(raw = '') {
+  const s = String(raw || '').toLowerCase();
+  const m = s.match(/\b(12|11|10|9|8|7|6)(?:th)?\b/);
+  return m ? `${m[1]}th` : s.trim();
+}
+
 export default function PaperPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -168,7 +187,13 @@ export default function PaperPage() {
   const [settings, setSettings] = useState(() => {
     try {
       const saved = localStorage.getItem('school_crm_paper_generator_config');
-      if (saved) return { ...DEFAULT_SETTINGS, ...JSON.parse(saved) };
+      if (saved) {
+        const merged = { ...DEFAULT_SETTINGS, ...JSON.parse(saved) };
+        if (isDefaultOrAutoPaperTitle(merged.paperTitle)) {
+          merged.paperTitle = buildAutoPaperTitle(merged.classLevel, merged.syllabus);
+        }
+        return merged;
+      }
     } catch (_) {}
     return DEFAULT_SETTINGS;
   });
@@ -264,8 +289,9 @@ export default function PaperPage() {
       const res = await api.get('/paper/resources');
       if (res.data?.status && Array.isArray(res.data?.data)) {
         setLibraryCount(res.data.data.length);
-        const matching = res.data.data.filter(r => 
-          (r.standard === settings.classLevel || r.standard === 'all') &&
+        const normStd = normalizeGradeKey(settings.classLevel);
+        const matching = res.data.data.filter(r =>
+          (r.standard === settings.classLevel || normalizeGradeKey(r.standard) === normStd || r.standard === 'all') &&
           (settings.subjects.includes(r.subject) || r.subject === 'all')
         );
         setMatchingResources(matching);
@@ -280,26 +306,32 @@ export default function PaperPage() {
     fetchLibraryResources();
   }, [settings.classLevel, settings.syllabus, settings.subjects]);
 
-  // Fetch chapters whenever classLevel or selected subjects change
+  // Fetch chapters whenever classLevel, syllabus (board), or selected subjects change
   useEffect(() => {
+    let cancelled = false;
     const fetchChaptersForSubject = async (subj) => {
       setLoadingChapters(prev => ({ ...prev, [subj]: true }));
       try {
-        const res = await api.get(`/lessons?standard=${settings.classLevel}&subject=${subj}`);
-        if (res?.data?.lessons) {
+        const url = `/lessons?standard=${encodeURIComponent(settings.classLevel)}&subject=${encodeURIComponent(subj)}&board=${encodeURIComponent(settings.syllabus)}`;
+        const res = await api.get(url);
+        if (!cancelled && res?.data?.lessons) {
           setChaptersCatalog(prev => ({ ...prev, [subj]: res.data.lessons }));
         }
       } catch (err) {
         console.error(`Failed to load chapters for ${subj}`, err);
       } finally {
-        setLoadingChapters(prev => ({ ...prev, [subj]: false }));
+        if (!cancelled) {
+          setLoadingChapters(prev => ({ ...prev, [subj]: false }));
+        }
       }
     };
 
     settings.subjects.forEach(subj => {
       fetchChaptersForSubject(subj);
     });
-  }, [settings.classLevel, settings.subjects]);
+
+    return () => { cancelled = true; };
+  }, [settings.classLevel, settings.syllabus, settings.subjects]);
 
   // Load history
   const loadHistory = async () => {
@@ -363,6 +395,27 @@ export default function PaperPage() {
   const handleAutoBalance = () => {
     const total = Number(settings.totalMarks);
     if (total <= 0) return;
+
+    const boardLower = String(settings.syllabus || '').toLowerCase();
+    if (boardLower.includes('neet') || boardLower.includes('jee')) {
+      const fourMarkCount = Math.max(1, Math.floor(total / 4));
+      const rem = total - fourMarkCount * 4;
+      setSettings(prev => ({
+        ...prev,
+        distribution: {
+          mcq: { enabled: true, count: fourMarkCount, marksPerQ: 4 },
+          assertionReason: { enabled: rem > 0, count: rem > 0 ? 1 : 0, marksPerQ: rem > 0 ? rem : 4 },
+          fillInBlanks: { enabled: false, count: 0, marksPerQ: 1 },
+          veryShort: { enabled: false, count: 0, marksPerQ: 2 },
+          shortAnswer: { enabled: false, count: 0, marksPerQ: 3 },
+          longAnswer: { enabled: false, count: 0, marksPerQ: 5 },
+          numerical: { enabled: false, count: 0, marksPerQ: 4 },
+          caseBased: { enabled: false, count: 0, marksPerQ: 4 }
+        }
+      }));
+      toast.success(`Balanced to ${fourMarkCount} ${settings.syllabus} MCQs (${total} Marks)!`);
+      return;
+    }
 
     if (total <= 30) {
       const mcq = Math.max(1, Math.min(10, Math.floor(total * 0.3)));
@@ -513,18 +566,18 @@ export default function PaperPage() {
     setGenerating(true);
     setErrorMessage(null);
     setErrorDetails(null);
-    setGenerationStep(`Initializing curriculum blueprint for ${settings.classLevel}...`);
+    setGenerationStep(`Step 1/2: Analyzing your requirements (${settings.classLevel}, ${settings.syllabus}, ${settings.totalMarks}M, chapters & instructions)...`);
 
     const timers = [];
     try {
-      // Step feedback progress including retry / fallback awareness on slow responses
+      // Step feedback progress including pre-generation analysis and retry / fallback awareness
       timers.push(setTimeout(() => {
         if (settings.subjects.length > 1) {
-          setGenerationStep(`Formulating questions for ${settings.subjects.join(', ')} & aligning Bloom's taxonomy...`);
+          setGenerationStep(`Step 2/2: Generating verified ${settings.syllabus} questions for ${settings.subjects.join(', ')}...`);
         } else {
-          setGenerationStep(`Formulating structured questions & calculating mark weights...`);
+          setGenerationStep(`Step 2/2: Generating verified ${settings.syllabus} questions for ${settings.subjects[0]}...`);
         }
-      }, 1500));
+      }, 1600));
 
       timers.push(setTimeout(() => {
         setGenerationStep(`Synthesizing official answer key & step-by-step marking schemes...`);
@@ -958,11 +1011,11 @@ export default function PaperPage() {
               {/* STEP 1: CLASS & BOARD */}
               <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
                 <div className="flex items-center gap-2.5 mb-3.5">
-                  <span className="w-6 h-6 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">1</span>
+                  <span className="w-6 h-6 shrink-0 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">1</span>
                   <h2 className="text-sm font-bold text-slate-900">Class & Curriculum Board</h2>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Class / Standard</label>
                     <select
@@ -972,11 +1025,14 @@ export default function PaperPage() {
                         setSettings(prev => ({
                           ...prev,
                           classLevel: newClass,
-                          chaptersBySubject: {} // Clear stale chapter selections
+                          chaptersBySubject: {}, // Clear stale chapter selections
+                          paperTitle: isDefaultOrAutoPaperTitle(prev.paperTitle)
+                            ? buildAutoPaperTitle(newClass, prev.syllabus)
+                            : prev.paperTitle
                         }));
                         toast.success(`Switched to Class ${newClass}. Chapters refreshed.`);
                       }}
-                      className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white font-bold text-slate-800 outline-none focus:border-[#29456D]"
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white font-bold text-slate-800 outline-none focus:border-[#29456D]"
                     >
                       {curriculumOpts.standards.map(std => (
                         <option key={std} value={std}>Class {std}</option>
@@ -988,8 +1044,19 @@ export default function PaperPage() {
                     <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Curriculum Board</label>
                     <select
                       value={settings.syllabus}
-                      onChange={(e) => setSettings(prev => ({ ...prev, syllabus: e.target.value }))}
-                      className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white font-bold text-slate-800 outline-none focus:border-[#29456D]"
+                      onChange={(e) => {
+                        const newBoard = e.target.value;
+                        setSettings(prev => ({
+                          ...prev,
+                          syllabus: newBoard,
+                          chaptersBySubject: {}, // Refresh chapters for the newly selected board
+                          paperTitle: isDefaultOrAutoPaperTitle(prev.paperTitle)
+                            ? buildAutoPaperTitle(prev.classLevel, newBoard)
+                            : prev.paperTitle
+                        }));
+                        toast.success(`Switched board to ${newBoard}. Chapters updated.`);
+                      }}
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white font-bold text-slate-800 outline-none focus:border-[#29456D]"
                     >
                       {curriculumOpts.syllabuses.map(s => (
                         <option key={s} value={s}>{s}</option>
@@ -1003,7 +1070,7 @@ export default function PaperPage() {
               <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
                 <div className="flex items-center justify-between mb-3.5">
                   <div className="flex items-center gap-2.5">
-                    <span className="w-6 h-6 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">2</span>
+                    <span className="w-6 h-6 shrink-0 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">2</span>
                     <h2 className="text-sm font-bold text-slate-900">Select Subject(s)</h2>
                   </div>
                   <button
@@ -1045,12 +1112,17 @@ export default function PaperPage() {
 
               {/* STEP 3: SEARCHABLE CHAPTERS CHECKLIST */}
               <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    <span className="w-6 h-6 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">3</span>
-                    <h2 className="text-sm font-bold text-slate-900">Select Chapters</h2>
+                    <span className="w-6 h-6 shrink-0 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">3</span>
+                    <div>
+                      <h2 className="text-sm font-bold text-slate-900">Select Chapters</h2>
+                      <p className="text-[10px] font-semibold text-indigo-700">
+                        Class {settings.classLevel} &bull; {settings.syllabus} Syllabus
+                      </p>
+                    </div>
                   </div>
-                  <span className="text-[11px] font-bold text-slate-400 bg-slate-100 px-2.5 py-0.5 rounded-full">
+                  <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-2.5 py-0.5 rounded-full">
                     {totalChaptersSelected} total selected
                   </span>
                 </div>
@@ -1114,7 +1186,7 @@ export default function PaperPage() {
                                   onChange={() => toggleChapter(subj, chap)}
                                   className="mt-0.5 rounded text-[#172B4D] focus:ring-0"
                                 />
-                                <span className="line-clamp-1 leading-snug">{chap}</span>
+                                <span title={chap} className="line-clamp-1 leading-snug">{chap}</span>
                               </label>
                             );
                           })
@@ -1127,18 +1199,18 @@ export default function PaperPage() {
 
               {/* STEP 4: AI REFERENCE MATERIALS & PREVIOUS-YEAR PAPERS (PYQS) */}
               <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-6 h-6 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">4</span>
-                    <h2 className="text-sm font-bold text-slate-900">Shared Study Material Library & PYQs</h2>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-6 h-6 shrink-0 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">4</span>
+                    <h2 className="text-sm font-bold text-slate-900 leading-snug">Shared Study Material Library & PYQs</h2>
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowLibraryModal(true)}
-                    className="text-[11px] font-bold text-[#172B4D] hover:underline flex items-center gap-1 cursor-pointer"
+                    className="text-[11px] font-bold text-[#172B4D] hover:underline flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Upload to Shared Library</span>
+                    <span>Upload PDF</span>
                   </button>
                 </div>
 
@@ -1148,9 +1220,9 @@ export default function PaperPage() {
 
                 {matchingResources.length === 0 ? (
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1.5">
-                    <p className="text-xs font-bold text-slate-700">Standard CBSE / NCERT Grounding Active</p>
+                    <p className="text-xs font-bold text-slate-700">Standard {settings.syllabus} Curriculum Grounding Active</p>
                     <p className="text-[11px] text-slate-500">
-                      No custom textbooks uploaded for Class {settings.classLevel} {settings.subjects.join('/')}. The AI will use certified standard board syllabus.
+                      No custom textbooks uploaded for Class {settings.classLevel} {settings.subjects.join('/')}. The AI will use certified {settings.syllabus} board syllabus.
                     </p>
                     <button
                       type="button"
@@ -1209,7 +1281,7 @@ export default function PaperPage() {
               {/* STEP 5: EXAM PATTERN PRESETS */}
               <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
                 <div className="flex items-center gap-2.5 mb-3.5">
-                  <span className="w-6 h-6 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">5</span>
+                  <span className="w-6 h-6 shrink-0 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">5</span>
                   <h2 className="text-sm font-bold text-slate-900">Exam Pattern Preset</h2>
                 </div>
 
@@ -1243,7 +1315,7 @@ export default function PaperPage() {
               {/* STEP 6: MARKS & DURATION */}
               <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
                 <div className="flex items-center gap-2.5 mb-3.5">
-                  <span className="w-6 h-6 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">6</span>
+                  <span className="w-6 h-6 shrink-0 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">6</span>
                   <h2 className="text-sm font-bold text-slate-900">Marks & Duration</h2>
                 </div>
 
@@ -1275,40 +1347,40 @@ export default function PaperPage() {
 
               {/* STEP 7: QUESTION DISTRIBUTION (OPTIONAL WITH AI AUTO-MODE) */}
               <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-6 h-6 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">7</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-6 h-6 shrink-0 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">7</span>
                     <h2 className="text-sm font-bold text-slate-900">Question Distribution</h2>
-                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 shrink-0">
                       Optional
                     </span>
                   </div>
 
-                  {/* Mode switcher tabs */}
-                  <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-xs">
+                  {/* Mode switcher tabs (never overflows card) */}
+                  <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px] shrink-0">
                     <button
                       type="button"
                       onClick={() => setDistributionMode('ai_auto')}
-                      className={`px-2.5 py-1 rounded-md font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-md font-bold transition-all flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                         distributionMode === 'ai_auto'
                           ? 'bg-[#29456D] text-white shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      <Sparkles className="w-3.5 h-3.5" />
+                      <Sparkles className="w-3 h-3 shrink-0" />
                       <span>Auto (AI)</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setDistributionMode('custom')}
-                      className={`px-2.5 py-1 rounded-md font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-md font-bold transition-all flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                         distributionMode === 'custom'
                           ? 'bg-[#29456D] text-white shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      <Sliders className="w-3.5 h-3.5" />
-                      <span>Custom Matrix</span>
+                      <Sliders className="w-3 h-3 shrink-0" />
+                      <span>Custom</span>
                     </button>
                   </div>
                 </div>
@@ -1322,7 +1394,15 @@ export default function PaperPage() {
                       <div className="flex-1 min-w-0">
                         <h3 className="text-xs font-bold text-slate-900">AI Intelligent Question Balancing Active</h3>
                         <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
-                          You don't need to configure questions manually. The AI will formulate standard sections (A to E: MCQs, Short, Long, Case-based) aligned with <span className="font-semibold text-slate-800">{settings.syllabus}</span> guidelines and balanced to exactly <span className="font-bold text-[#172B4D]">{settings.totalMarks} Marks</span>.
+                          {['NEET', 'JEE'].includes(settings.syllabus) ? (
+                            <>
+                              The AI will first analyze your requirements and formulate official <span className="font-semibold text-slate-800">{settings.syllabus}</span> objective MCQ questions (4 marks each) balanced to exactly <span className="font-bold text-[#172B4D]">{settings.totalMarks} Marks</span>.
+                            </>
+                          ) : (
+                            <>
+                              The AI will first analyze your requirements and formulate standard sections (A to E: MCQs, Short, Long, Case-based) aligned with <span className="font-semibold text-slate-800">{settings.syllabus}</span> guidelines and balanced to exactly <span className="font-bold text-[#172B4D]">{settings.totalMarks} Marks</span>.
+                            </>
+                          )}
                         </p>
                       </div>
                     </div>
@@ -1448,11 +1528,11 @@ export default function PaperPage() {
               {/* STEP 8: ADDITIONAL INSTRUCTIONS FOR AI (ESSENTIAL FEATURE) */}
               <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
                 <div className="flex items-center gap-2.5 mb-2">
-                  <span className="w-6 h-6 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">8</span>
+                  <span className="w-6 h-6 shrink-0 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">8</span>
                   <h2 className="text-sm font-bold text-slate-900">Additional Instructions for AI</h2>
                 </div>
                 <p className="text-[11px] text-slate-500 mb-2.5 leading-relaxed">
-                  Tell the AI how you want your question paper prepared. Specify focus chapters, question styles, previous paper patterns, or school formats. The AI strictly respects your guidelines.
+                  Tell the AI how you want your question paper prepared. Specify focus chapters, question styles, previous paper patterns, or school formats. The AI analyzes and strictly enforces your guidelines before generating.
                 </p>
                 <textarea
                   rows="3"
@@ -1462,7 +1542,7 @@ export default function PaperPage() {
                   className="w-full p-3 border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:border-[#29456D] focus:ring-1 focus:ring-[#93C5FD]/30 leading-relaxed bg-slate-50/50"
                 />
 
-                {/* Prompt Quick Chips */}
+                {/* Prompt Quick Chips (deduplicated toggle) */}
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
                   {[
                     "Focus 50% on numericals",
@@ -1470,23 +1550,38 @@ export default function PaperPage() {
                     "Prioritize Chapter 1 & 2 concepts",
                     "Follow official 2026 Board sample paper style",
                     "Avoid overly theoretical questions"
-                  ].map((chip, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => setTeacherInstructions(prev => prev ? `${prev}. ${chip}` : chip)}
-                      className="text-[10px] bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-[#172B4D] px-2 py-0.5 rounded-full border border-slate-200 transition-colors cursor-pointer"
-                    >
-                      + {chip}
-                    </button>
-                  ))}
+                  ].map((chip, idx) => {
+                    const isActive = teacherInstructions.toLowerCase().includes(chip.toLowerCase());
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => {
+                          setTeacherInstructions(prev => {
+                            const cur = prev.trim();
+                            if (cur.toLowerCase().includes(chip.toLowerCase())) {
+                              return cur.replace(new RegExp(`(\\.\\s*)?${chip.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\.\\s*)?`, 'i'), ' ').trim().replace(/^\.\s*|\.\s*$/g, '');
+                            }
+                            return cur ? `${cur}. ${chip}` : chip;
+                          });
+                        }}
+                        className={`text-[10px] px-2 py-0.5 rounded-full border transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-[#29456D] text-white border-[#29456D] font-bold'
+                            : 'bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-[#172B4D] border-slate-200'
+                        }`}
+                      >
+                        {isActive ? '✓ ' : '+ '}{chip}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
               {/* STEP 9: DIFFICULTY & FORMATTING OPTIONS */}
               <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
                 <div className="flex items-center gap-2.5">
-                  <span className="w-6 h-6 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">9</span>
+                  <span className="w-6 h-6 shrink-0 rounded-full bg-[#29456D] text-white flex items-center justify-center font-bold text-xs">9</span>
                   <h2 className="text-sm font-bold text-slate-900">Difficulty Mix & Options</h2>
                 </div>
 
@@ -1851,6 +1946,26 @@ export default function PaperPage() {
                       </span>
                     </div>
                   </div>
+
+                  {/* Pre-Generation AI Requirement Analysis Summary Banner */}
+                  {paperResult.requirementAnalysis && (
+                    <div className="bg-indigo-50/60 border-b border-indigo-200/80 px-6 py-2.5 text-[11px] text-indigo-950 no-print space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-extrabold flex items-center gap-1.5 text-indigo-900">
+                          <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                          Pre-Generation AI Requirement Analysis Verified
+                        </span>
+                        <span className="text-[10px] font-semibold text-indigo-700">
+                          {paperResult.requirementAnalysis.summary}
+                        </span>
+                      </div>
+                      {paperResult.requirementAnalysis.teacherInstructions && (
+                        <p className="text-[10px] text-indigo-800">
+                          <strong>Applied Instructions:</strong> {paperResult.requirementAnalysis.teacherInstructions}
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   {/* Render Interactive Question Editor vs Markdown Article */}
                   {previewMode === 'editor' && paperResult?.structuredData?.allQuestions ? (

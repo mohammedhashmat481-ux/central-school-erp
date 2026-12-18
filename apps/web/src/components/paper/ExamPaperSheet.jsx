@@ -22,40 +22,46 @@ export default function ExamPaperSheet({
   const examCode = paperData.id || 'QP-10TH-BOARD';
 
   const questions = paperData.structuredData?.allQuestions || [];
-
-  // Group questions by section
-  const sectionGroups = {
-    'A': {
-      title: 'SECTION – A (1 mark each)',
-      subTitle: 'MULTIPLE CHOICE QUESTIONS',
-      marksPerQ: 1,
-      questions: questions.filter(q => q.section === 'A')
-    },
-    'B': {
-      title: 'SECTION – B (2 marks each)',
-      subTitle: 'VERY SHORT ANSWER TYPE QUESTIONS',
-      marksPerQ: 2,
-      questions: questions.filter(q => q.section === 'B')
-    },
-    'C': {
-      title: 'SECTION C',
-      subTitle: 'Short Answer Type Questions',
-      marksPerQ: 3,
-      questions: questions.filter(q => q.section === 'C')
-    },
-    'D': {
-      title: 'SECTION D',
-      subTitle: 'Long Answer Type Questions',
-      marksPerQ: 5,
-      questions: questions.filter(q => q.section === 'D')
-    },
-    'E': {
-      title: 'SECTION E',
-      subTitle: 'Case-Based / Source-Integrated Units',
-      marksPerQ: 4,
-      questions: questions.filter(q => q.section === 'E')
-    }
+  const paperOptions = paperData.options || paperData.structuredData?.options || {
+    includeAnswerKey: true,
+    includeStepWiseSolutions: true,
+    includeMarkingScheme: true
   };
+
+  const getSectionMarksMeta = (secQs, defaultMpq) => {
+    if (!secQs || secQs.length === 0) return { label: `${defaultMpq} mark${defaultMpq > 1 ? 's' : ''} each`, uniformMarks: defaultMpq };
+    const unique = [...new Set(secQs.map(q => q.marks || defaultMpq))];
+    if (unique.length === 1) {
+      const m = unique[0];
+      return { label: `${m} mark${m > 1 ? 's' : ''} each`, uniformMarks: m };
+    }
+    return { label: `${Math.min(...unique)}–${Math.max(...unique)} marks`, uniformMarks: null };
+  };
+
+  // Group questions by section dynamically using actual question marks
+  const rawGroups = [
+    { key: 'A', subTitle: 'MULTIPLE CHOICE QUESTIONS', desc: 'objective multiple choice questions', defaultMpq: 1 },
+    { key: 'B', subTitle: 'VERY SHORT ANSWER TYPE QUESTIONS', desc: 'very short answer questions', defaultMpq: 2 },
+    { key: 'C', subTitle: 'Short Answer Type Questions', desc: 'short answer questions', defaultMpq: 3 },
+    { key: 'D', subTitle: 'Long Answer Type Questions', desc: 'long answer / numerical questions', defaultMpq: 5 },
+    { key: 'E', subTitle: 'Case-Based / Source-Integrated Units', desc: 'case-based evaluation units with sub-questions', defaultMpq: 4 }
+  ];
+
+  const sectionGroups = {};
+  rawGroups.forEach(g => {
+    const secQs = questions.filter(q => q.section === g.key);
+    const meta = getSectionMarksMeta(secQs, g.defaultMpq);
+    sectionGroups[g.key] = {
+      title: `SECTION – ${g.key} (${meta.label})`,
+      subTitle: g.subTitle,
+      desc: g.desc,
+      marksLabel: meta.label,
+      marksPerQ: meta.uniformMarks || g.defaultMpq,
+      uniformMarks: meta.uniformMarks,
+      questions: secQs
+    };
+  });
+  const activeSections = Object.entries(sectionGroups).filter(([, s]) => s.questions.length > 0);
 
   // Helper to determine options layout (horizontal row vs 2x2 grid vs vertical list)
   const renderOptions = (options) => {
@@ -134,18 +140,21 @@ export default function ExamPaperSheet({
           </div>
         </div>
 
-        {/* General Instructions */}
+        {/* General Instructions (dynamically matches active sections & marks) */}
         <div className="py-3 text-xs sm:text-xs text-slate-700 space-y-1 border-b border-slate-300">
           <p className="font-bold uppercase tracking-wider text-slate-900 text-[11px]">
             General Instructions:
           </p>
           <ol className="list-decimal pl-5 space-y-0.5 text-slate-800 leading-normal">
-            <li>This question paper comprises five Sections – <strong>A, B, C, D and E</strong>. There are <strong>{questions.length}</strong> questions in the paper.</li>
-            <li><strong>Section A</strong> consists of objective multiple choice questions carrying <strong>1 mark</strong> each.</li>
-            <li><strong>Section B</strong> consists of very short answer questions carrying <strong>2 marks</strong> each.</li>
-            <li><strong>Section C</strong> consists of short answer questions carrying <strong>3 marks</strong> each.</li>
-            <li><strong>Section D</strong> consists of long answer / numerical questions carrying <strong>5 marks</strong> each.</li>
-            <li><strong>Section E</strong> consists of case-based evaluation units carrying <strong>4 marks</strong> each with sub-questions.</li>
+            <li>
+              This question paper comprises {activeSections.length} Section{activeSections.length > 1 ? 's' : ''} –{' '}
+              <strong>{activeSections.map(([k]) => k).join(', ')}</strong>. There are <strong>{questions.length}</strong> questions in the paper.
+            </li>
+            {activeSections.map(([secKey, sec]) => (
+              <li key={secKey}>
+                <strong>Section {secKey}</strong> consists of {sec.questions.length} {sec.desc} carrying <strong>{sec.marksLabel}</strong>.
+              </li>
+            ))}
             <li>All questions are compulsory. However, an internal choice in some questions has been provided.</li>
             <li>Use of calculators or electronic devices is strictly prohibited.</li>
           </ol>
@@ -153,14 +162,13 @@ export default function ExamPaperSheet({
 
         {/* Question Sections */}
         <div className="mt-6 space-y-8">
-          {Object.entries(sectionGroups).map(([secKey, sec]) => {
-            if (!sec.questions || sec.questions.length === 0) return null;
+          {activeSections.map(([secKey, sec]) => {
             const secTotalMarks = sec.questions.reduce((sum, q) => sum + (q.marks || sec.marksPerQ), 0);
             const count = sec.questions.length;
 
             return (
               <div key={secKey} className="break-inside-avoid-page space-y-3">
-                {/* Section Header (Centered like Image 1 & 2) */}
+                {/* Section Header */}
                 <div className="text-center pt-2">
                   <h3 className="text-sm sm:text-base font-black tracking-wider uppercase underline underline-offset-4 decoration-1">
                     {sec.title}
@@ -170,7 +178,7 @@ export default function ExamPaperSheet({
                       {secKey === 'A' ? `${sec.subTitle}. (${secTotalMarks} marks)` : `(${sec.subTitle})`}
                     </span>
                     <span className="font-bold text-slate-900">
-                      {secKey !== 'A' ? `(${count}×${sec.marksPerQ}=${secTotalMarks})` : ''}
+                      {sec.uniformMarks ? `(${count}×${sec.uniformMarks}=${secTotalMarks})` : `(${secTotalMarks} Marks)`}
                     </span>
                   </div>
                 </div>
@@ -246,6 +254,14 @@ export default function ExamPaperSheet({
   // TAB 2: ANSWER KEY & DETAILED SOLUTIONS
   // ─────────────────────────────────────────────────────────────
   if (activeTab === 'answer') {
+    if (paperOptions.includeAnswerKey === false) {
+      return (
+        <div className="w-full max-w-4xl mx-auto bg-white p-10 text-center text-slate-600 rounded-xl border border-slate-200">
+          <p className="font-bold text-slate-800">Official Answer Key was disabled in Step 9 options.</p>
+          <p className="text-xs mt-1">Enable "Include Official Answer Key" and regenerate to display answers and solutions.</p>
+        </div>
+      );
+    }
     return (
       <div className="w-full max-w-4xl mx-auto bg-white p-6 sm:p-12 text-slate-900 font-serif leading-relaxed shadow-xs border border-slate-200 print:shadow-none print:border-none print:p-0 print:max-w-none">
         <div className="text-center pb-3 border-b-2 border-slate-900">
@@ -256,7 +272,7 @@ export default function ExamPaperSheet({
             OFFICIAL ANSWER KEY & STEP-BY-STEP SOLUTIONS
           </h2>
           <p className="text-xs text-slate-600 mt-1 font-sans">
-            {title} • Code: {examCode} • Maximum Marks: {totalMarks}
+            {title} • Board: {syllabus} • Code: {examCode} • Maximum Marks: {totalMarks}
           </p>
         </div>
 
@@ -278,7 +294,7 @@ export default function ExamPaperSheet({
                 </div>
               )}
 
-              {q.explanation && (
+              {paperOptions.includeStepWiseSolutions !== false && q.explanation && (
                 <div className="text-xs sm:text-[13px] text-slate-800 font-sans space-y-1 bg-slate-50/80 p-3 rounded border border-slate-200">
                   <p className="font-bold text-slate-700 text-[11px] uppercase tracking-wider">Step-by-Step Solution & Working:</p>
                   <p className="whitespace-pre-line leading-relaxed">{q.explanation}</p>
@@ -294,6 +310,14 @@ export default function ExamPaperSheet({
   // ─────────────────────────────────────────────────────────────
   // TAB 3: STEP-BY-STEP MARKING SCHEME
   // ─────────────────────────────────────────────────────────────
+  if (paperOptions.includeMarkingScheme === false) {
+    return (
+      <div className="w-full max-w-4xl mx-auto bg-white p-10 text-center text-slate-600 rounded-xl border border-slate-200">
+        <p className="font-bold text-slate-800">Criteria Points Breakdown / Marking Scheme was disabled in Step 9 options.</p>
+        <p className="text-xs mt-1">Enable "Include Criteria Points Breakdown" and regenerate to view the evaluation rubric.</p>
+      </div>
+    );
+  }
   return (
     <div className="w-full max-w-4xl mx-auto bg-white p-6 sm:p-12 text-slate-900 font-serif leading-relaxed shadow-xs border border-slate-200 print:shadow-none print:border-none print:p-0 print:max-w-none">
       <div className="text-center pb-3 border-b-2 border-slate-900">

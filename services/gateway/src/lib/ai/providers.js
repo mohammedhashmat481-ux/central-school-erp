@@ -1171,6 +1171,7 @@ async function generateSubjectBatch({
   difficultyMix,
   teacherInstructions = '',
   groundedContext = '',
+  requirementAnalysis = null,
   batchIndex = 0,
   totalBatches = 1,
   startQNumber = 1
@@ -1179,9 +1180,16 @@ async function generateSubjectBatch({
   const fallbackProvider = process.env.AI_PROVIDER_FALLBACK || 'groq';
 
   const selectedChapters = (chapters || []).map(c => String(c || '').trim()).filter(Boolean);
+  const batchTotalQ = Object.values(distribution || {}).reduce((s, r) => s + (r?.enabled ? (Number(r.count) || 0) : 0), 0);
+  const easyPct = Number(difficultyMix?.easy ?? 30);
+  const medPct = Number(difficultyMix?.medium ?? 50);
+  const hardPct = Math.max(0, 100 - easyPct - medPct);
+  const easyCount = Math.round((batchTotalQ * easyPct) / 100);
+  const hardCount = Math.round((batchTotalQ * hardPct) / 100);
+  const medCount = Math.max(0, batchTotalQ - easyCount - hardCount);
 
   const systemInstruction = `You are an expert academic examiner and question paper developer for ${syllabus}.
-Create original, accurate examination questions strictly aligned with Class ${classLevel}, Subject ${subject}, Board ${syllabus}.
+First review the Pre-Generation Requirement Analysis carefully, then create original, accurate examination questions strictly aligned with Class ${classLevel}, Subject ${subject}, Board ${syllabus}.
 Return ONLY valid JSON matching the exact schema requested. No markdown fences or extra text.
 Keep explanations and markingCriteria crisp and concise (1-2 sentences each) so output stays compact and fast.`;
 
@@ -1190,13 +1198,21 @@ Keep explanations and markingCriteria crisp and concise (1-2 sentences each) so 
     prompt += `Selected Chapters: ${selectedChapters.join(', ')}.\n`;
     prompt += `CRITICAL CHAPTER CONSTRAINT: Generate questions EXCLUSIVELY from the Selected Chapters listed above. Do NOT include any questions from unselected chapters or other syllabus units. Set every question's "chapter" field to the exact matching chapter name from: ${selectedChapters.join(', ')}.\n`;
   } else {
-    prompt += `Selected Chapters: Full ${subject} Syllabus.\n`;
+    prompt += `Selected Chapters: Full ${subject} Syllabus (Class ${classLevel}, ${syllabus}).\n`;
   }
   if (totalBatches > 1) {
     prompt += `Batch ${batchIndex + 1} of ${totalBatches} (start qNumber at ${startQNumber}): Generate completely distinct, non-repeating questions covering varied concepts/subtopics.\n`;
   }
-  prompt += `Question Distribution (generate exact counts and marksPerQ):\n${JSON.stringify(distribution)}\n`;
-  prompt += `Difficulty Mix: Easy ${difficultyMix?.easy || 30}%, Medium ${difficultyMix?.medium || 50}%, Hard ${difficultyMix?.hard || 20}%.\n\n`;
+  prompt += `Question Distribution (generate EXACT counts and marksPerQ):\n${JSON.stringify(distribution)}\n`;
+  prompt += `Exact Difficulty Breakdown for this ${batchTotalQ}-question batch: Easy=${easyCount} (${easyPct}%), Medium=${medCount} (${medPct}%), Hard=${hardCount} (${hardPct}%). Tag each question's "difficulty" accordingly.\n`;
+
+  if (requirementAnalysis?.directives?.length > 0) {
+    prompt += `\n### PRE-GENERATION ANALYZED REQUIREMENTS (MUST FOLLOW STRICTLY):\n`;
+    requirementAnalysis.directives.forEach((d, idx) => {
+      prompt += `${idx + 1}. ${d}\n`;
+    });
+  }
+  prompt += `\n`;
 
   if (groundedContext) {
     prompt += `${groundedContext}\n\n`;
@@ -1204,7 +1220,7 @@ Keep explanations and markingCriteria crisp and concise (1-2 sentences each) so 
   }
 
   if (teacherInstructions && teacherInstructions.trim()) {
-    prompt += `### TEACHER INSTRUCTIONS:\n"""\n${teacherInstructions.trim()}\n"""\n\n`;
+    prompt += `### VERBATIM TEACHER INSTRUCTIONS:\n"""\n${teacherInstructions.trim()}\n"""\n\n`;
   }
 
   prompt += `JSON Output Schema (for MCQ include 4 options; for non-MCQ omit or use empty array; for type use one of: MCQ, Assertion-Reason, Fill in Blanks, Very Short, Short Answer, Long Answer, Numerical, Case-Based):
@@ -1292,7 +1308,8 @@ export async function generateSubjectSection({
   distribution,
   difficultyMix,
   teacherInstructions = '',
-  groundedContext = ''
+  groundedContext = '',
+  requirementAnalysis = null
 }) {
   const isMockAllowed = process.env.ENABLE_MOCK_AI === 'true' || process.env.ENABLE_MOCK_AI === true || (!process.env.GEMINI_API_KEY && !process.env.GROQ_API_KEY);
   const batches = splitDistributionIntoBatches(distribution, 15);
@@ -1325,6 +1342,7 @@ export async function generateSubjectSection({
           difficultyMix,
           teacherInstructions,
           groundedContext,
+          requirementAnalysis,
           batchIndex: t.idx,
           totalBatches: tasks.length,
           startQNumber: t.startQ
@@ -1422,6 +1440,182 @@ Output JSON format:
 }
 
 // -------------------------------------------------------------
+// Pre-Generation AI Requirement Analyzer
+// Analyzes Class, Board, Subjects, Chapters, Marks, Duration,
+// Distribution, Difficulty Mix, Options & Teacher Instructions
+// BEFORE generating any question.
+// -------------------------------------------------------------
+export function analyzePaperRequirements(config = {}) {
+  const {
+    standard = '10th',
+    classLevel,
+    syllabus = 'CBSE',
+    subjects = ['Physics'],
+    chapters = {},
+    pattern = 'Standard Custom Pattern',
+    totalMarks = 80,
+    durationMinutes = 180,
+    questionDistribution = null,
+    distributionMode = 'ai_auto',
+    difficulty = { easy: 30, medium: 50, hard: 20 },
+    options = {},
+    teacherInstructions = '',
+    selectedResources = []
+  } = config;
+
+  const grade = classLevel || standard;
+  const targetMarks = Math.max(5, parseInt(totalMarks, 10) || 80);
+  const targetDuration = Math.max(15, parseInt(durationMinutes, 10) || 180);
+  const inst = String(teacherInstructions || '').trim();
+  const instLower = inst.toLowerCase();
+  const boardLower = String(syllabus || 'CBSE').toLowerCase();
+
+  const hasManualDist = questionDistribution && typeof questionDistribution === 'object' &&
+    Object.values(questionDistribution).some(r => r && r.enabled && Number(r.count) > 0);
+  const effectiveDistribution = (distributionMode === 'custom' && hasManualDist && !questionDistribution.isAuto)
+    ? questionDistribution
+    : computeAutoDistribution(targetMarks, inst, syllabus);
+
+  // Summarize total questions and exact marks from distribution
+  let totalQuestions = 0;
+  let computedMarks = 0;
+  const sectionBreakdown = [];
+  for (const [key, row] of Object.entries(effectiveDistribution)) {
+    if (row && row.enabled && Number(row.count) > 0) {
+      const count = Number(row.count);
+      const mpq = Number(row.marksPerQ || row.marksPerQuestion || 1);
+      totalQuestions += count;
+      computedMarks += count * mpq;
+      sectionBreakdown.push({ type: key, count, marksPerQ: mpq, subTotal: count * mpq });
+    }
+  }
+
+  // Exact difficulty counts matching the teacher's Difficulty Mix slider
+  const easyPct = Number(difficulty?.easy ?? 30);
+  const medPct = Number(difficulty?.medium ?? 50);
+  const hardPct = Math.max(0, 100 - easyPct - medPct);
+  const easyTarget = Math.round((totalQuestions * easyPct) / 100);
+  const hardTarget = Math.round((totalQuestions * hardPct) / 100);
+  const mediumTarget = Math.max(0, totalQuestions - easyTarget - hardTarget);
+
+  // Extract actionable directives from teacher's Additional Instructions + Board + Pattern + Options
+  const directives = [];
+  const parsedFlags = {
+    numericalFocus: false,
+    realWorldApplication: false,
+    prioritizeEarlyChapters: false,
+    boardSampleStyle: false,
+    avoidTheoretical: false,
+    mcqOnly: false,
+    internalChoice: false
+  };
+
+  if (boardLower.includes('neet') || boardLower.includes('jee')) {
+    directives.push(`Follow official ${syllabus} entrance examination standards: conceptual rigor, precise SI units, 4 unambiguous distractors per MCQ, and exam-grade framing.`);
+  } else {
+    directives.push(`Follow official ${syllabus} Class ${grade} board examination standards and marking rubrics.`);
+  }
+
+  if (pattern && pattern !== 'Standard Custom Pattern') {
+    directives.push(`Exam pattern preset selected: "${pattern}" (${targetMarks} Marks in ${targetDuration} Minutes).`);
+  }
+
+  if (/\b\d+%\s*(on\s*)?numerical|\bnumerical/i.test(instLower)) {
+    parsedFlags.numericalFocus = true;
+    const pctMatch = instLower.match(/(\d+)%\s*(?:on\s*)?numerical/i);
+    const numPct = pctMatch ? `${pctMatch[1]}%` : 'at least 50%';
+    directives.push(`NUMERICAL EMPHASIS: Ensure ${numPct} of the generated questions are quantitative numerical/calculation problems with exact formulas and SI units.`);
+  }
+
+  if (/real[-\s]*world|application[-\s]*based|practical/i.test(instLower)) {
+    parsedFlags.realWorldApplication = true;
+    directives.push(`REAL-WORLD APPLICATION: Frame questions around realistic everyday, laboratory, medical, or engineering scenarios rather than pure textbook recall.`);
+  }
+
+  if (/prioritize\s+chapter|chapter\s*1|more\s+weightage/i.test(instLower)) {
+    parsedFlags.prioritizeEarlyChapters = true;
+    directives.push(`CHAPTER WEIGHTAGE PRIORITY: Allocate ~60% of questions to the priority chapters specified in the teacher's instructions while covering all selected chapters.`);
+  }
+
+  if (/2026|2025|sample\s*paper|previous\s*(five|5)\s*year|pyq/i.test(instLower)) {
+    parsedFlags.boardSampleStyle = true;
+    directives.push(`BOARD SAMPLE / PYQ STYLE: Mirror official ${syllabus} recent sample paper & 5-year PYQ framing, competency questions, and marking conventions.`);
+  }
+
+  if (/avoid\s+overly\s+theoretical|less\s+theory|no\s+rote/i.test(instLower)) {
+    parsedFlags.avoidTheoretical = true;
+    directives.push(`AVOID ROTE THEORY: Do not ask plain "Define X" or long rote memorization questions; test conceptual understanding, reasoning, and problem solving.`);
+  }
+
+  if (/only\s*(mcq|multiple choice)/i.test(instLower)) {
+    parsedFlags.mcqOnly = true;
+    directives.push(`MCQ-ONLY FORMAT: Generate strictly Multiple Choice Questions (4 options each).`);
+  }
+
+  if (/internal\s*choice|\bor\b\s*question/i.test(instLower)) {
+    parsedFlags.internalChoice = true;
+    directives.push(`INTERNAL CHOICE: Include an equivalent alternative "orQuestion" on major descriptive questions.`);
+  }
+
+  if (selectedResources && selectedResources.length > 0) {
+    directives.push(`RAG STUDY MATERIAL GROUNDING: Ground questions directly in the ${selectedResources.length} selected library textbook/PYQ resource(s).`);
+  }
+
+  const normalizedChapters = {};
+  let totalSelectedChapters = 0;
+  for (const subj of subjects) {
+    const list = Array.isArray(chapters[subj]) ? chapters[subj].filter(Boolean) : [];
+    normalizedChapters[subj] = list;
+    totalSelectedChapters += list.length;
+  }
+
+  if (totalSelectedChapters > 0) {
+    directives.push(`STRICT CHAPTER SCOPE: Every question MUST come exclusively from the ${totalSelectedChapters} selected chapter(s); zero questions from unselected chapters.`);
+  }
+
+  if (options?.includeStepWiseSolutions !== false) {
+    directives.push(`SOLUTIONS: Provide clear step-by-step working in "explanation" for every question.`);
+  }
+  if (options?.includeMarkingScheme !== false) {
+    directives.push(`MARKING RUBRIC: Provide explicit point-by-point mark splits in "markingCriteria" summing to each question's marks.`);
+  }
+
+  return {
+    analyzedAt: new Date().toISOString(),
+    classLevel: grade,
+    board: syllabus,
+    pattern,
+    subjects,
+    selectedChapters: normalizedChapters,
+    totalSelectedChapters,
+    totalMarks: targetMarks,
+    computedDistributionMarks: computedMarks,
+    durationMinutes: targetDuration,
+    minutesPerMark: Number((targetDuration / targetMarks).toFixed(2)),
+    totalQuestions,
+    distributionMode: (distributionMode === 'custom' && hasManualDist) ? 'custom' : 'ai_auto',
+    effectiveDistribution,
+    sectionBreakdown,
+    difficultyTargets: {
+      easy: { percent: easyPct, targetCount: easyTarget },
+      medium: { percent: medPct, targetCount: mediumTarget },
+      hard: { percent: hardPct, targetCount: hardTarget }
+    },
+    teacherInstructions: inst,
+    parsedFlags,
+    directives,
+    studyMaterialCount: Array.isArray(selectedResources) ? selectedResources.length : 0,
+    optionsApplied: {
+      includeAnswerKey: options?.includeAnswerKey !== false,
+      includeStepWiseSolutions: options?.includeStepWiseSolutions !== false,
+      includeMarkingScheme: options?.includeMarkingScheme !== false,
+      shuffleOptions: Boolean(options?.shuffleOptions)
+    },
+    summary: `Analyzed ${syllabus} ${grade} (${subjects.join(', ')}) • ${totalQuestions} questions / ${targetMarks} marks in ${targetDuration} min • Difficulty ${easyPct}/${medPct}/${hardPct}%${inst ? ' • Custom teacher instructions applied' : ''}`
+  };
+}
+
+// -------------------------------------------------------------
 // Auto-Balanced Distribution Algorithm
 // -------------------------------------------------------------
 export function computeAutoDistribution(totalMarks = 80, teacherInstructions = '', syllabus = '') {
@@ -1431,10 +1625,11 @@ export function computeAutoDistribution(totalMarks = 80, teacherInstructions = '
 
   // NEET / JEE objective entrance exam pattern (4 marks per MCQ)
   if ((board.includes('neet') || board.includes('jee')) && !/subjective|descriptive|long answer/i.test(inst)) {
-    const count = Math.max(1, Math.round(target / 4));
+    const fourMarkCount = Math.max(1, Math.floor(target / 4));
+    const remainder = target - fourMarkCount * 4;
     return {
-      mcq: { enabled: true, count, marksPerQ: 4 },
-      assertionReason: { enabled: false, count: 0, marksPerQ: 4 },
+      mcq: { enabled: true, count: fourMarkCount, marksPerQ: 4 },
+      assertionReason: { enabled: remainder > 0, count: remainder > 0 ? 1 : 0, marksPerQ: remainder > 0 ? remainder : 4 },
       fillInBlanks: { enabled: false, count: 0, marksPerQ: 1 },
       veryShort: { enabled: false, count: 0, marksPerQ: 2 },
       shortAnswer: { enabled: false, count: 0, marksPerQ: 3 },
@@ -1458,11 +1653,13 @@ export function computeAutoDistribution(totalMarks = 80, teacherInstructions = '
     };
   }
 
+  const wantsNumericals = /numerical/i.test(inst);
   let mcqCount = 0;
   let arCount = 0;
   let vsCount = 0;
   let saCount = 0;
   let laCount = 0;
+  let numCount = 0;
   let caseCount = 0;
 
   if (target <= 25) {
@@ -1498,8 +1695,14 @@ export function computeAutoDistribution(totalMarks = 80, teacherInstructions = '
     caseCount = Math.floor((target * 0.16) / 4);
   }
 
+  // If teacher explicitly asked for numericals in non-MCQ boards, convert part of short answers into Numerical problems
+  if (wantsNumericals && saCount >= 2) {
+    numCount = Math.max(2, Math.ceil(saCount / 2));
+    saCount = Math.max(0, saCount - numCount);
+  }
+
   // Exact balance adjustment
-  let currentSum = mcqCount * 1 + arCount * 1 + vsCount * 2 + saCount * 3 + laCount * 5 + caseCount * 4;
+  let currentSum = mcqCount * 1 + arCount * 1 + vsCount * 2 + saCount * 3 + numCount * 3 + laCount * 5 + caseCount * 4;
   let diff = target - currentSum;
 
   if (diff > 0) {
@@ -1522,7 +1725,7 @@ export function computeAutoDistribution(totalMarks = 80, teacherInstructions = '
     veryShort: { enabled: vsCount > 0, count: Math.max(0, vsCount), marksPerQ: 2 },
     shortAnswer: { enabled: saCount > 0, count: Math.max(0, saCount), marksPerQ: 3 },
     longAnswer: { enabled: laCount > 0, count: Math.max(0, laCount), marksPerQ: 5 },
-    numerical: { enabled: false, count: 0, marksPerQ: 3 },
+    numerical: { enabled: numCount > 0, count: Math.max(0, numCount), marksPerQ: 3 },
     caseBased: { enabled: caseCount > 0, count: Math.max(0, caseCount), marksPerQ: 4 }
   };
 }
@@ -1718,6 +1921,24 @@ export async function generateMultiSubjectPaper(config, userId) {
   }
 
   const generationPromise = (async () => {
+    // STEP 1: Analyze all user requirements BEFORE generating any question
+    const requirementAnalysis = analyzePaperRequirements({
+      standard,
+      syllabus,
+      subjects,
+      chapters,
+      pattern,
+      totalMarks,
+      durationMinutes,
+      questionDistribution,
+      distributionMode: (questionDistribution && Object.values(questionDistribution).some(r => r && r.enabled && Number(r.count) > 0) && !questionDistribution.isAuto) ? 'custom' : 'ai_auto',
+      difficulty,
+      options,
+      teacherInstructions,
+      selectedResources
+    });
+    console.log(`[AI Requirement Analysis] ${requirementAnalysis.summary}`);
+
     const subjectCount = subjects.length;
     const sectionsBySubject = [];
     let isAnyMock = false;
@@ -1725,26 +1946,34 @@ export async function generateMultiSubjectPaper(config, userId) {
     let finalProvider = primaryProvider;
     let finalModel = targetModel;
 
-    // Ensure effective distribution (auto-balanced if not provided or in auto mode)
-    const hasManualDist = questionDistribution && typeof questionDistribution === 'object' &&
-      Object.values(questionDistribution).some(r => r && r.enabled && Number(r.count) > 0);
-    const effectiveDistribution = (hasManualDist && !questionDistribution.isAuto)
-      ? questionDistribution
-      : computeAutoDistribution(totalMarks, teacherInstructions, syllabus);
+    const effectiveDistribution = requirementAnalysis.effectiveDistribution;
 
-    for (const subject of subjects) {
-      const subjectDistribution = {};
-      Object.keys(effectiveDistribution).forEach(type => {
-        const row = effectiveDistribution[type];
-        if (row && row.enabled && row.count > 0) {
-          const subCount = Math.max(1, Math.round(row.count / subjectCount));
-          subjectDistribution[type] = {
-            enabled: true,
-            count: subCount,
-            marksPerQ: row.marksPerQuestion || row.marksPerQ || 1
-          };
-        }
-      });
+    // Split each question type cleanly across subjects so total count stays exact (no rounding drift)
+    const perSubjectDistributions = subjects.map(() => ({}));
+    Object.keys(effectiveDistribution).forEach(type => {
+      const row = effectiveDistribution[type];
+      if (row && row.enabled && Number(row.count) > 0) {
+        const totalForType = Number(row.count);
+        const mpq = row.marksPerQuestion || row.marksPerQ || 1;
+        const base = Math.floor(totalForType / subjectCount);
+        const rem = totalForType % subjectCount;
+        subjects.forEach((_, idx) => {
+          const cnt = base + (idx < rem ? 1 : 0);
+          if (cnt > 0) {
+            perSubjectDistributions[idx][type] = {
+              enabled: true,
+              count: cnt,
+              marksPerQ: mpq
+            };
+          }
+        });
+      }
+    });
+
+    for (let sIdx = 0; sIdx < subjects.length; sIdx++) {
+      const subject = subjects[sIdx];
+      const subjectDistribution = perSubjectDistributions[sIdx];
+      if (Object.keys(subjectDistribution).length === 0) continue;
 
       const subjectChapters = chapters[subject] || [];
 
@@ -1757,7 +1986,8 @@ export async function generateMultiSubjectPaper(config, userId) {
         distribution: subjectDistribution,
         difficultyMix: difficulty,
         teacherInstructions,
-        groundedContext
+        groundedContext,
+        requirementAnalysis
       });
 
       if (subjectResult.isMock) {
@@ -1777,6 +2007,24 @@ export async function generateMultiSubjectPaper(config, userId) {
     sectionsBySubject.forEach(s => {
       allQuestions = allQuestions.concat(s.questions || []);
     });
+
+    // Optional deterministic option shuffle if requested in Step 9 options
+    if (options?.shuffleOptions) {
+      const letters = ['A', 'B', 'C', 'D'];
+      allQuestions.forEach((q, qIdx) => {
+        if (Array.isArray(q.options) && q.options.length === 4) {
+          const ansLetter = String(q.correctAnswer || '').trim().toUpperCase().replace(/[^A-D]/g, '');
+          const origIdx = letters.indexOf(ansLetter);
+          if (origIdx !== -1) {
+            const shift = (qIdx + 1) % 4;
+            const rotated = q.options.map((_, i) => q.options[(i + shift) % 4]);
+            const newAnsIdx = (origIdx - shift + 4) % 4;
+            q.options = rotated;
+            q.correctAnswer = letters[newAnsIdx];
+          }
+        }
+      });
+    }
 
     // Assign section letters (Section A: MCQs, Section B: Very Short, Section C: Short, Section D: Long, Section E: Case-Based)
     allQuestions.forEach(q => {
@@ -1941,16 +2189,18 @@ export async function generateMultiSubjectPaper(config, userId) {
       id: uniqueId,
       title: paperTitle,
       paper: paperMd,
-      answerKey: answerKeyMd,
-      markingScheme: markingSchemeMd,
+      answerKey: options?.includeAnswerKey === false ? '' : answerKeyMd,
+      markingScheme: options?.includeMarkingScheme === false ? '' : markingSchemeMd,
       structuredData: {
         allQuestions,
         sections: sectionsBySubject,
         sourcesUsed: selectedResources || [],
         teacherInstructions: teacherInstructions || '',
         totalMarks,
-        durationMinutes
+        durationMinutes,
+        options: requirementAnalysis.optionsApplied
       },
+      requirementAnalysis,
       provider: finalProvider,
       model: finalModel,
       fallbackUsed: anyFallbackUsed,
@@ -1958,7 +2208,9 @@ export async function generateMultiSubjectPaper(config, userId) {
       totalMarks,
       durationMinutes,
       standard,
+      syllabus,
       subjects,
+      options: requirementAnalysis.optionsApplied,
       createdAt: new Date().toISOString()
     };
 

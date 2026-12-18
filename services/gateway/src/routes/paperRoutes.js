@@ -12,8 +12,14 @@ import {
   validateAiConfig,
   redactSecrets,
   computeAutoDistribution,
-  generateBlueprintPlan
+  generateBlueprintPlan,
+  analyzePaperRequirements
 } from '../lib/ai/providers.js';
+import {
+  getChaptersForCurriculum,
+  normalizeClassLevel,
+  normalizeBoard
+} from '../lib/ai/curriculumChapters.js';
 import {
   extractPdfText,
   chunkDocumentText,
@@ -237,30 +243,24 @@ router.get('/options', protect, allowTeacherAndAdmin, (req, res) => {
 });
 
 // -------------------------------------------------------------
-// 2. GET /api/lessons - Class-specific chapters
+// 2. GET /api/lessons - Class & Board-specific chapters
 // -------------------------------------------------------------
 router.get('/lessons', protect, allowTeacherAndAdmin, (req, res) => {
-  const { subject, standard } = req.query;
+  const { subject, standard, board, syllabus } = req.query;
   const std = standard || '10th';
   const subj = subject || 'Science';
+  const brd = board || syllabus || 'CBSE';
 
-  let list = [];
-  if (CLASS_SUBJECT_LESSONS[std] && CLASS_SUBJECT_LESSONS[std][subj]) {
-    list = CLASS_SUBJECT_LESSONS[std][subj];
-  } else if (MIDDLE_SCHOOL_LESSONS[subj]) {
-    list = MIDDLE_SCHOOL_LESSONS[subj];
-  } else if (CLASS_SUBJECT_LESSONS['10th']?.[subj]) {
-    list = CLASS_SUBJECT_LESSONS['10th'][subj];
-  } else {
-    list = ['Foundational Concepts', 'Core Principles', 'Applied Systems', 'Comprehensive Chapter Review'];
-  }
+  const resolved = getChaptersForCurriculum(std, subj, brd);
 
   res.json({
     status: true,
     success: true,
     standard: std,
+    normalizedGrade: resolved.grade,
+    board: resolved.board,
     subject: subj,
-    lessons: list
+    lessons: resolved.lessons
   });
 });
 
@@ -432,27 +432,29 @@ const handlePaperGeneration = async (req, res) => {
 
     const difficulty = body.difficulty || body.difficultyMix || { easy: 30, medium: 50, hard: 20 };
 
-    const options = body.options || {
+    const options = {
       includeAnswerKey: true,
-      includeSolutions: true,
+      includeStepWiseSolutions: true,
       includeMarkingScheme: true,
-      schoolName: body.schoolName,
-      paperTitle: body.paperTitle
+      shuffleOptions: false,
+      ...(body.options || {}),
+      schoolName: body.schoolName || body.options?.schoolName || 'Nalanda PU College',
+      paperTitle: body.paperTitle || body.options?.paperTitle || ''
     };
 
-    // RAG RETRIEVAL: Find matching educational resources from library
+    // RAG RETRIEVAL: Find matching educational resources from library (supports normalized grade e.g. 12th <-> 12th Science)
     let matchingResources = [];
     if (Array.isArray(selectedResourceIds) && selectedResourceIds.length > 0) {
       matchingResources = await prisma.questionPaperResource.findMany({
         where: { id: { in: selectedResourceIds } }
       });
     } else {
-      // Automatic lookup matching board, standard and subject(s)
+      const normGrade = normalizeClassLevel(standard);
       matchingResources = await prisma.questionPaperResource.findMany({
         where: {
-          board: syllabus,
-          standard,
-          subject: { in: subjects }
+          board: normalizeBoard(syllabus),
+          standard: { in: [standard, normGrade, 'all'] },
+          subject: { in: [...subjects, 'all'] }
         },
         take: 10
       });
@@ -560,6 +562,7 @@ const handlePaperGeneration = async (req, res) => {
       markingScheme: result.markingScheme,
       marking_scheme: result.markingScheme,
       structuredData: result.structuredData,
+      requirementAnalysis: result.requirementAnalysis,
       sourcesUsed: ragResult.sourcesSummary,
       provider: result.provider,
       model: result.model,
@@ -568,7 +571,9 @@ const handlePaperGeneration = async (req, res) => {
       totalMarks: result.totalMarks,
       durationMinutes: result.durationMinutes,
       standard: result.standard,
+      syllabus: result.syllabus || syllabus,
       subjects: result.subjects,
+      options: result.options || options,
       createdAt: result.createdAt
     });
   } catch (err) {
