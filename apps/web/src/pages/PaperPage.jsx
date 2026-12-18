@@ -194,6 +194,8 @@ export default function PaperPage() {
   const [previewMode, setPreviewMode] = useState('document'); // 'document' | 'editor'
   const [paperResult, setPaperResult] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
+  const [errorDetails, setErrorDetails] = useState(null);
+  const generateLockRef = useRef(false);
 
   // Knowledge Library & RAG state
   const [showLibraryModal, setShowLibraryModal] = useState(false);
@@ -494,6 +496,10 @@ export default function PaperPage() {
 
   // Generate Paper
   const handleGenerate = async () => {
+    // Synchronous ref guard prevents rapid double-clicks from dispatching duplicate AI calls
+    if (generateLockRef.current || generating) {
+      return;
+    }
     if (distributionMode === 'custom' && !marksMatch) {
       toast.error(`Allocated marks (${allocatedMarks}) must equal total marks (${settings.totalMarks})`);
       return;
@@ -503,23 +509,34 @@ export default function PaperPage() {
       return;
     }
 
+    generateLockRef.current = true;
     setGenerating(true);
     setErrorMessage(null);
+    setErrorDetails(null);
     setGenerationStep(`Initializing curriculum blueprint for ${settings.classLevel}...`);
 
+    const timers = [];
     try {
-      // Step feedback progress
-      const timer1 = setTimeout(() => {
+      // Step feedback progress including retry / fallback awareness on slow responses
+      timers.push(setTimeout(() => {
         if (settings.subjects.length > 1) {
-          setGenerationStep(`Formulating questions for ${settings.subjects[0]} & aligning Bloom's taxonomy...`);
+          setGenerationStep(`Formulating questions for ${settings.subjects.join(', ')} & aligning Bloom's taxonomy...`);
         } else {
           setGenerationStep(`Formulating structured questions & calculating mark weights...`);
         }
-      }, 1200);
+      }, 1500));
 
-      const timer2 = setTimeout(() => {
+      timers.push(setTimeout(() => {
         setGenerationStep(`Synthesizing official answer key & step-by-step marking schemes...`);
-      }, 2800);
+      }, 4500));
+
+      timers.push(setTimeout(() => {
+        setGenerationStep(`AI demand is elevated — automatically retrying or switching to a backup model...`);
+      }, 12000));
+
+      timers.push(setTimeout(() => {
+        setGenerationStep(`Still finalizing questions across configured AI fallback models — please wait...`);
+      }, 28000));
 
       const payload = {
         classLevel: settings.classLevel,
@@ -540,15 +557,19 @@ export default function PaperPage() {
       };
 
       const res = await api.post('/qelvora-ai/generate', payload, { timeout: 180000 });
-      clearTimeout(timer1);
-      clearTimeout(timer2);
 
       if (res.data?.success || res.data?.status) {
         setPaperResult(res.data);
         setEditableMarkdown(res.data.paper);
         setActiveTab('paper');
         setPreviewMode('document');
-        toast.success('Exam paper, solutions & marking scheme generated successfully!');
+        const providerName = res.data.provider === 'gemini' ? 'Google Gemini' : (res.data.provider === 'groq' ? 'Groq' : (res.data.provider || 'AI'));
+        const modelTag = res.data.model ? ` (${res.data.model})` : '';
+        toast.success(
+          res.data.fallbackUsed
+            ? `Generated via fallback ${providerName}${modelTag}!`
+            : `Exam paper, solutions & marking scheme generated via ${providerName}${modelTag}!`
+        );
 
         // Update local history cache
         try {
@@ -560,7 +581,10 @@ export default function PaperPage() {
             paper: res.data.paper,
             answerKey: res.data.answer_key || res.data.answerKey,
             markingScheme: res.data.marking_scheme || res.data.markingScheme,
-            structuredData: res.data.structuredData
+            structuredData: res.data.structuredData,
+            provider: res.data.provider,
+            model: res.data.model,
+            fallbackUsed: res.data.fallbackUsed
           };
           localStorage.setItem('school_crm_paper_history', JSON.stringify([newEntry, ...currentHist.slice(0, 19)]));
         } catch (_) {}
@@ -568,11 +592,30 @@ export default function PaperPage() {
         throw new Error(res.data?.message || 'Failed to generate paper');
       }
     } catch (err) {
-      const msg = err.response?.data?.message || err.message || 'Generation failed. Please try again.';
+      const status = err.response?.status;
+      const respData = err.response?.data || {};
+      const isTimeout = err.code === 'ECONNABORTED' || status === 504 || /timeout/i.test(err.message || '');
+      const msg = respData.message || (
+        isTimeout
+          ? 'The AI request timed out due to heavy server load. Your selected subjects and chapters are preserved — please retry.'
+          : status === 503
+            ? 'All configured AI providers are temporarily busy. Your selected subjects and chapters are preserved — please retry shortly.'
+            : status === 429
+              ? 'Too many generation requests in a short period. Please wait a moment before retrying.'
+              : err.message || 'Generation failed. Please try again.'
+      );
+      // Never clear teacher selections (class, board, subjects, chapters) on error
       setPaperResult(null);
       setErrorMessage(msg);
+      setErrorDetails({
+        retryable: respData.retryable !== false,
+        technicalDetails: respData.technicalDetails || null,
+        errorCode: respData.error || (isTimeout ? 'TIMEOUT' : status ? `HTTP_${status}` : 'NETWORK_ERROR')
+      });
       toast.error(msg);
     } finally {
+      timers.forEach(t => clearTimeout(t));
+      generateLockRef.current = false;
       setGenerating(false);
       setGenerationStep('');
     }
@@ -1747,19 +1790,33 @@ export default function PaperPage() {
 
               {/* Error State with Retry */}
               {errorMessage && !generating && (
-                <div className="flex-1 flex flex-col items-center justify-center p-12 text-center my-auto space-y-4 no-print">
+                <div className="flex-1 flex flex-col items-center justify-center p-10 text-center my-auto space-y-4 no-print">
                   <div className="w-14 h-14 rounded-full bg-red-50 text-red-600 flex items-center justify-center">
                     <AlertCircle className="w-7 h-7" />
                   </div>
-                  <div>
-                    <h3 className="text-base font-black text-slate-900">Generation Notice</h3>
-                    <p className="text-xs text-slate-500 mt-1 max-w-md">{errorMessage}</p>
+                  <div className="space-y-1.5 max-w-md">
+                    <h3 className="text-base font-black text-slate-900">
+                      {errorDetails?.errorCode === 'AI_AUTH_ERROR'
+                        ? 'AI Service Configuration Issue'
+                        : 'Temporary AI Service Notice'}
+                    </h3>
+                    <p className="text-xs text-slate-600 leading-relaxed">{errorMessage}</p>
+                    <p className="text-[11px] text-emerald-700 font-semibold">
+                      Your selected class, board, subjects ({settings.subjects.join(', ')}), and chapters are safely preserved.
+                    </p>
+                    {errorDetails?.technicalDetails && (
+                      <p className="text-[10px] font-mono text-slate-400 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 break-words mt-2">
+                        {errorDetails.technicalDetails}
+                      </p>
+                    )}
                   </div>
                   <button
                     type="button"
+                    disabled={generating}
                     onClick={handleGenerate}
-                    className="px-4 py-2 bg-[#29456D] hover:bg-[#172B4D] text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#29456D] hover:bg-[#172B4D] disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
                   >
+                    <RefreshCw className="w-3.5 h-3.5" />
                     Retry Generation
                   </button>
                 </div>
@@ -1776,14 +1833,23 @@ export default function PaperPage() {
                   )}
 
                   {/* Review Notice */}
-                  <div className="bg-amber-50/70 border-b border-amber-200 px-6 py-2.5 flex items-center justify-between text-xs text-amber-800 no-print">
+                  <div className="bg-amber-50/70 border-b border-amber-200 px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 no-print">
                     <span className="font-semibold flex items-center gap-1.5">
                       <FileCheck className="w-4 h-4 text-amber-600" />
                       {paperResult.isMock ? 'Sample Mock Data • Review before use' : 'AI-generated • Please review questions prior to final printing.'}
                     </span>
-                    <span className="text-[10px] font-mono font-bold bg-amber-100 px-2 py-0.5 rounded text-amber-900">
-                      ID: {paperResult.id}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {!paperResult.isMock && (
+                        <span className="text-[10px] font-semibold bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded text-emerald-800">
+                          {paperResult.provider === 'gemini' ? 'Google Gemini' : (paperResult.provider === 'groq' ? 'Groq' : (paperResult.provider || 'AI'))}
+                          {paperResult.model ? ` · ${paperResult.model}` : ''}
+                          {paperResult.fallbackUsed ? ' (Fallback)' : ''}
+                        </span>
+                      )}
+                      <span className="text-[10px] font-mono font-bold bg-amber-100 px-2 py-0.5 rounded text-amber-900">
+                        ID: {paperResult.id}
+                      </span>
+                    </div>
                   </div>
 
                   {/* Render Interactive Question Editor vs Markdown Article */}
@@ -1849,7 +1915,11 @@ export default function PaperPage() {
                         {paperResult.isMock ? (
                           <span className="text-red-600 font-bold">⚠️ SAMPLE DATA – NOT AI GENERATED</span>
                         ) : (
-                          <span>Generated by {paperResult.provider ? (paperResult.provider === 'gemini' ? 'Gemini 1.5 Flash' : (paperResult.provider === 'groq' ? 'Groq Llama 3.3' : paperResult.provider)) : 'Gemini'} ({paperResult.model || ''}) – review before use</span>
+                          <span>
+                            Generated by {paperResult.provider === 'gemini' ? 'Google Gemini' : (paperResult.provider === 'groq' ? 'Groq' : (paperResult.provider || 'Google Gemini'))}
+                            {paperResult.model ? ` (${paperResult.model})` : ''}
+                            {paperResult.fallbackUsed ? ' [Fallback]' : ''} – review before use
+                          </span>
                         )}
                         <span>Qelvora School CRM Examination Engine</span>
                       </div>

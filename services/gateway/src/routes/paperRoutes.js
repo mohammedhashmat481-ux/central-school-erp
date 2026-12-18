@@ -563,6 +563,7 @@ const handlePaperGeneration = async (req, res) => {
       sourcesUsed: ragResult.sourcesSummary,
       provider: result.provider,
       model: result.model,
+      fallbackUsed: Boolean(result.fallbackUsed),
       isMock: result.isMock,
       totalMarks: result.totalMarks,
       durationMinutes: result.durationMinutes,
@@ -573,13 +574,28 @@ const handlePaperGeneration = async (req, res) => {
   } catch (err) {
     console.error('❌ Question paper generation error:', redactSecrets(err.message));
 
-    if (err.code === 'AI_UNAVAILABLE' || err.status === 503) {
-      const firstDetail = Array.isArray(err.details) && err.details[0] ? redactSecrets(String(err.details[0])).slice(0, 180) : '';
+    if (err.code === 'AI_AUTH_ERROR' || err.code === 'AI_INVALID_RESPONSE' || err.code === 'AI_UNAVAILABLE' || err.status === 503) {
+      const firstDetail = Array.isArray(err.details) && err.details[0]
+        ? redactSecrets(String(err.details[0])).slice(0, 220)
+        : redactSecrets(err.message || '').slice(0, 220);
+      const isAuthErr = err.code === 'AI_AUTH_ERROR' || /401|403|authentication|unauthorized|api key/i.test(firstDetail);
+      const isInvalidResp = err.code === 'AI_INVALID_RESPONSE' || /json|schema|chapter validation|empty response/i.test(firstDetail);
+      const isTemporarySpike = /503|high demand|429|rate limit|timeout|502|500|504/i.test(firstDetail);
+      const friendlyMessage = isAuthErr
+        ? 'AI provider authentication failed. Please verify the configured Gemini API key on the server.'
+        : isInvalidResp
+          ? 'The AI returned an incomplete or invalid question format. Your selections have been preserved — please retry.'
+          : isTemporarySpike
+            ? 'All configured AI models are temporarily experiencing high demand. Your selections have been preserved — please retry in a few seconds.'
+            : (firstDetail ? `AI generation failed: ${firstDetail}` : 'AI is busy or not configured. Please try again.');
+      // Always respond with 503 (never 401) so frontend auth interceptors do not log out the teacher
       return res.status(503).json({
         status: false,
-        error: 'AI_UNAVAILABLE',
-        message: firstDetail ? `AI generation failed: ${firstDetail}` : 'AI is busy or not configured. Please try again.',
-        details: err.details || []
+        error: isAuthErr ? 'AI_AUTH_ERROR' : (isInvalidResp ? 'AI_INVALID_RESPONSE' : 'AI_UNAVAILABLE'),
+        retryable: !isAuthErr,
+        message: friendlyMessage,
+        technicalDetails: firstDetail || undefined,
+        details: (err.details || []).map(d => redactSecrets(String(d)))
       });
     }
 
@@ -587,14 +603,16 @@ const handlePaperGeneration = async (req, res) => {
       return res.status(429).json({
         status: false,
         error: 'RATE_LIMIT_EXCEEDED',
-        message: err.message
+        retryable: true,
+        message: redactSecrets(err.message)
       });
     }
 
-    return res.status(err.status || 500).json({
+    return res.status(err.status && err.status !== 401 && err.status !== 403 ? err.status : 500).json({
       status: false,
       error: 'GENERATION_ERROR',
-      message: err.message || 'An error occurred during paper generation.'
+      retryable: true,
+      message: redactSecrets(err.message) || 'An error occurred during paper generation.'
     });
   }
 };

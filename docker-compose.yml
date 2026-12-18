@@ -58,6 +58,10 @@ services:
       - AI_INTERNAL_SECRET=${AI_INTERNAL_SECRET:-internal_shared_secret_school_crm_ai_service_token}
       - JWT_SECRET=${JWT_SECRET:-super_secret_jwt_key_school_crm_platform_2026}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
+      - GEMINI_FALLBACK_MODEL=${GEMINI_FALLBACK_MODEL:-gemini-3.1-flash-lite-preview}
+      - GEMINI_FALLBACK_MODELS=${GEMINI_FALLBACK_MODELS:-gemini-3.1-flash-lite-preview,gemini-3.5-flash-lite,gemini-flash-lite-latest}
+      - AI_REQUEST_TIMEOUT_MS=${AI_REQUEST_TIMEOUT_MS:-45000}
+      - AI_MAX_RETRIES=${AI_MAX_RETRIES:-3}
       - GROQ_MODEL=${GROQ_MODEL:-llama-3.3-70b-versatile}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
