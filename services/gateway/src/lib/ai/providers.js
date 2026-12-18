@@ -19,7 +19,7 @@ import crypto from 'crypto';
 // Startup validation: Ensure model env vars exist with safe production fallbacks
 export function validateAiConfig() {
   if (!process.env.GEMINI_MODEL) {
-    process.env.GEMINI_MODEL = 'gemini-flash-lite-latest';
+    process.env.GEMINI_MODEL = 'gemini-3.1-flash-lite';
   }
   if (!process.env.GROQ_MODEL) {
     process.env.GROQ_MODEL = 'llama-3.3-70b-versatile';
@@ -91,6 +91,9 @@ async function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+// Remember the most recently healthy Gemini model so parallel batches skip overloaded models
+let lastWorkingGeminiModel = null;
+
 // -------------------------------------------------------------
 // 1. Google Gemini Provider
 // -------------------------------------------------------------
@@ -100,100 +103,108 @@ async function callGemini(prompt, systemInstruction = '') {
     throw new Error('GEMINI_API_KEY is not configured');
   }
 
-  const model = process.env.GEMINI_MODEL;
-  if (!model) {
-    throw new Error('GEMINI_MODEL is missing in environment variables');
-  }
+  const primaryModel = process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
+  const modelChain = [...new Set([
+    lastWorkingGeminiModel,
+    primaryModel,
+    'gemini-3.1-flash-lite',
+    'gemini-3.1-flash-lite-preview',
+    'gemini-3.5-flash-lite',
+    'gemini-flash-lite-latest'
+  ].filter(Boolean))];
 
-  // Strictly send the API key in x-goog-api-key header, NEVER in URL query param
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  let lastError = null;
 
-  let attempts = 0;
-  const maxAttempts = 2;
-  let useMinimalThinking = true;
+  for (const model of modelChain) {
+    // Strictly send the API key in x-goog-api-key header, NEVER in URL query param
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    let useMinimalThinking = true;
 
-  while (attempts < maxAttempts) {
-    try {
-      attempts++;
-      const payload = {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: prompt }]
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const payload = {
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: prompt }]
+            }
+          ],
+          generationConfig: {
+            temperature: 0.3,
+            maxOutputTokens: 32768,
+            responseMimeType: 'application/json',
+            ...(useMinimalThinking ? { thinkingConfig: { thinkingLevel: 'minimal' } } : {})
           }
-        ],
-        generationConfig: {
-          temperature: 0.3,
-          maxOutputTokens: 32768,
-          responseMimeType: 'application/json',
-          ...(useMinimalThinking ? { thinkingConfig: { thinkingLevel: 'minimal' } } : {})
-        }
-      };
-
-      if (systemInstruction) {
-        payload.systemInstruction = {
-          parts: [{ text: systemInstruction }]
         };
-      }
 
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(90000)
-      });
+        if (systemInstruction) {
+          payload.systemInstruction = {
+            parts: [{ text: systemInstruction }]
+          };
+        }
 
-      if (response.status === 400 && useMinimalThinking) {
-        useMinimalThinking = false;
-        attempts--;
-        continue;
-      }
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(45000)
+        });
 
-      if (response.status === 404) {
-        const errorText = redactSecrets(await response.text());
-        console.error(`[AI Provider Error] 404 Model Not Found for Gemini model "${model}". Please update the model ID from Google AI Studio (https://aistudio.google.com/). Error details: ${errorText}`);
-        const err = new Error(`Gemini model "${model}" not found (404). Please verify GEMINI_MODEL in .env.`);
-        err.status = 404;
-        err.noRetry = true;
-        throw err;
-      }
+        if (response.status === 400 && useMinimalThinking) {
+          useMinimalThinking = false;
+          attempt--;
+          continue;
+        }
 
-      if (response.status === 429 || response.status >= 500) {
-        const errorText = redactSecrets(await response.text()).slice(0, 200);
-        if (attempts >= maxAttempts) {
-          const err = new Error(`Gemini API error (${response.status}): ${errorText || 'Rate limit or server error'}`);
+        if (response.status === 404) {
+          const errorText = redactSecrets(await response.text()).slice(0, 180);
+          lastError = new Error(`Gemini model "${model}" not found (404): ${errorText}`);
+          if (lastWorkingGeminiModel === model) lastWorkingGeminiModel = null;
+          console.warn(`⚠️ [AI Provider] Gemini model "${model}" returned 404 — trying next fallback model...`);
+          break;
+        }
+
+        if (response.status === 429 || response.status >= 500) {
+          const errorText = redactSecrets(await response.text()).slice(0, 200);
+          lastError = new Error(`Gemini API error (${response.status} on ${model}): ${errorText || 'High demand or rate limit'}`);
+          if (lastWorkingGeminiModel === model) lastWorkingGeminiModel = null;
+          console.warn(`⚠️ [AI Provider] Gemini "${model}" returned ${response.status} — switching to next model...`);
+          await sleep(600);
+          break; // switch immediately to next model in chain
+        }
+
+        if (!response.ok) {
+          const errorText = redactSecrets(await response.text());
+          const err = new Error(`Gemini API error (${response.status}): ${errorText}`);
           err.status = response.status;
-          err.noRetry = true;
           throw err;
         }
-        const backoff = Math.pow(2, attempts) * 1000 + Math.random() * 500;
-        await sleep(backoff);
-        continue;
-      }
 
-      if (!response.ok) {
-        const errorText = redactSecrets(await response.text());
-        const err = new Error(`Gemini API error (${response.status}): ${errorText}`);
-        err.status = response.status;
-        if (response.status >= 400 && response.status < 500) err.noRetry = true;
-        throw err;
+        const data = await response.json();
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const textPart = parts.filter(p => !p.thought && typeof p.text === 'string').pop() || parts[0];
+        const text = textPart?.text;
+        if (!text) {
+          lastError = new Error(`Empty response from Gemini (${model})`);
+          break;
+        }
+        lastWorkingGeminiModel = model;
+        return text;
+      } catch (err) {
+        if (err.status && err.status >= 400 && err.status < 500 && err.status !== 404 && err.status !== 429) {
+          throw err;
+        }
+        lastError = err;
+        if (lastWorkingGeminiModel === model) lastWorkingGeminiModel = null;
+        break;
       }
-
-      const data = await response.json();
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      const textPart = parts.filter(p => !p.thought && typeof p.text === 'string').pop() || parts[0];
-      const text = textPart?.text;
-      if (!text) throw new Error('Empty response from Gemini');
-      return text;
-    } catch (err) {
-      if (err.noRetry || err.status === 404 || attempts >= maxAttempts) throw err;
-      const backoff = Math.pow(2, attempts) * 1000 + Math.random() * 500;
-      await sleep(backoff);
     }
   }
+
+  throw lastError || new Error('All Gemini fallback models failed');
 }
 
 // -------------------------------------------------------------
@@ -979,9 +990,9 @@ export async function generateSubjectSection({
       return { batchDist, idx, startQ };
     });
 
-    // Run up to 3 batches concurrently to keep latency ~5-10s without bursting free-tier RPM
+    // Run up to 2 batches concurrently to avoid free-tier 503 burst spikes while staying fast
     const results = new Array(tasks.length);
-    const concurrency = Math.min(3, tasks.length);
+    const concurrency = Math.min(2, tasks.length);
     let cursor = 0;
     const worker = async () => {
       while (cursor < tasks.length) {
