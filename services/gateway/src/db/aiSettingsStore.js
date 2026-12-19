@@ -1,10 +1,7 @@
 import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import { resolveJsonStoreFile } from './storagePaths.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const DATA_FILE = path.join(__dirname, 'aiSettingsData.json');
+const DATA_FILE = resolveJsonStoreFile('aiSettingsData.json');
 
 // Default pricing rates for cost estimation (USD)
 const PRICING = {

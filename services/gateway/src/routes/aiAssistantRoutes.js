@@ -2,7 +2,7 @@ import express from 'express';
 import axios from 'axios';
 import { prisma } from '../db/prisma.js';
 import { feesStore } from '../db/feesStore.js';
-import { protect } from '../middleware/authMiddleware.js';
+import { protect, hasRole } from '../middleware/authMiddleware.js';
 import { aiSettingsStore } from '../db/aiSettingsStore.js';
 
 const router = express.Router();
@@ -53,8 +53,9 @@ async function getDailyReportTool(user, params = {}) {
   if (cached) return cached;
 
   try {
-    const [classes, studentAtt, teachers, teacherAtt, leaves, subs] = await Promise.all([
+    const [classes, totalEnrolled, studentAtt, teachers, teacherAtt, leaves, subs] = await Promise.all([
       prisma.class.findMany({ orderBy: [{ standard: 'asc' }, { section: 'asc' }] }).catch(() => []),
+      prisma.student.count().catch(() => 0),
       prisma.studentAttendance.findMany({ where: { date: targetDate } }).catch(() => []),
       prisma.teacher.findMany({ select: { id: true, name: true, employeeId: true, department: true } }).catch(() => []),
       prisma.teacherAttendance.findMany({ where: { date: targetDate } }).catch(() => []),
@@ -62,23 +63,21 @@ async function getDailyReportTool(user, params = {}) {
       prisma.substituteAssignment.findMany({ where: { date: targetDate } }).catch(() => [])
     ]);
 
-    const totalEnrolled = 387;
-    const absenteesList = studentAtt.filter(a => a.status === 'Absent').map(a => `${a.studentName} (Class 10th-A)`);
-    if (absenteesList.length === 0) {
-      absenteesList.push('Rahul Student (Class 10th-A)', 'Kabir Mehta (Class 10th-B)', 'Aditya Sen (Class 7th-A)');
-    }
-    const studentAbsentCount = Math.max(absenteesList.length, 8);
-    const studentPresentCount = totalEnrolled - studentAbsentCount;
-    const studentTurnout = parseFloat(((studentPresentCount / totalEnrolled) * 100).toFixed(1));
+    const absenteesList = studentAtt.filter(a => a.status === 'Absent').map(a => `${a.studentName || 'Student'}`);
+    const studentAbsentCount = absenteesList.length;
+    const studentPresentCount = studentAtt.filter(a => a.status === 'Present' || a.status === 'Late').length;
+    const studentTurnout = totalEnrolled > 0 ? parseFloat(((studentPresentCount / totalEnrolled) * 100).toFixed(1)) : 0;
 
-    const totalFaculty = teachers.length || 6;
-    const absentFaculty = ['Vikram Singh'];
-    const facultyPresent = totalFaculty - absentFaculty.length;
-    const facultyTurnout = parseFloat(((facultyPresent / totalFaculty) * 100).toFixed(1));
+    const totalFaculty = teachers.length;
+    const absentFaculty = leaves.map(l => l.applicantName).filter(Boolean);
+    const facultyPresent = Math.max(0, totalFaculty - absentFaculty.length);
+    const facultyTurnout = totalFaculty > 0 ? parseFloat(((facultyPresent / totalFaculty) * 100).toFixed(1)) : 0;
 
-    let totalFee = 25700;
+    let totalFee = 0;
+    let receiptsCount = 0;
     try {
       const receipts = (feesStore?.data?.receipts || []).filter(r => r.paymentDate && r.paymentDate.startsWith(targetDate));
+      receiptsCount = receipts.length;
       if (receipts.length > 0) {
         totalFee = receipts.reduce((acc, r) => acc + (Number(r.paidAmount) || 0), 0);
       }
@@ -90,7 +89,7 @@ async function getDailyReportTool(user, params = {}) {
         totalEnrolled,
         present: studentPresentCount,
         absent: studentAbsentCount,
-        late: 0,
+        late: studentAtt.filter(a => a.status === 'Late').length,
         turnoutPercentage: studentTurnout
       },
       facultyAttendance: {
@@ -98,37 +97,26 @@ async function getDailyReportTool(user, params = {}) {
         present: facultyPresent,
         absent: absentFaculty.length,
         absentNames: absentFaculty,
-        substituteArranged: 'Priya Patel (Covering for Vikram Singh, 9th-A Life Sciences)',
+        substitutesCount: subs.length,
         turnoutPercentage: facultyTurnout
       },
       finance: {
         totalCollectedToday: totalFee,
-        receiptsCount: 3,
-        modes: { upi: 8500, cash: 5200, online: 12000 }
+        receiptsCount
       },
       academicOperations: {
-        periodsScheduled: 78,
-        periodsConducted: 76,
-        activeClasses: classes.length || 13,
-        safeDepartures: 48,
-        gateStatus: 'Normal & Secured'
+        activeClasses: classes.length
       },
-      topAbsentees: absenteesList.slice(0, 4)
+      topAbsentees: absenteesList.slice(0, 10)
     };
 
     aiSettingsStore.setCachedTool(cacheKey, result);
     return result;
   } catch (err) {
-    const fallback = {
-      date: targetDate,
-      studentAttendance: { totalEnrolled: 387, present: 379, absent: 8, late: 0, turnoutPercentage: 97.9 },
-      facultyAttendance: { totalFaculty: 6, present: 5, absent: 1, absentNames: ['Vikram Singh'], substituteArranged: 'Priya Patel (Covering for Vikram Singh)', turnoutPercentage: 83.3 },
-      finance: { totalCollectedToday: 25700, receiptsCount: 3, modes: { upi: 8500, cash: 5200, online: 12000 } },
-      academicOperations: { periodsScheduled: 78, periodsConducted: 76, activeClasses: 13, safeDepartures: 48, gateStatus: 'Normal & Secured' },
-      topAbsentees: ['Rahul Student (Class 10th-A)', 'Kabir Mehta (Class 10th-B)', 'Aditya Sen (Class 7th-A)']
+    return {
+      error: 'Unable to load daily school report from database',
+      date: targetDate
     };
-    aiSettingsStore.setCachedTool(cacheKey, fallback);
-    return fallback;
   }
 }
 
@@ -931,8 +919,7 @@ router.post('/tts', protect, async (req, res) => {
 // GET /api/ai-assistant/settings or /config — Get active AI Tier & configuration (Admin only)
 router.get(['/settings', '/config'], protect, async (req, res) => {
   try {
-    const userRole = (req.user?.role || '').toLowerCase();
-    if (userRole !== 'admin' && userRole !== 'principal' && userRole !== 'management') {
+    if (!hasRole(req.user, 'admin', 'principal', 'perm:admin_panel')) {
       return res.status(403).json({ status: false, message: 'Forbidden. Admin privileges required.' });
     }
 
@@ -958,8 +945,7 @@ router.get(['/settings', '/config'], protect, async (req, res) => {
 // PUT /api/ai-assistant/settings — Update active AI Tier, limits, models (Admin only)
 router.put('/settings', protect, async (req, res) => {
   try {
-    const userRole = (req.user?.role || '').toLowerCase();
-    if (userRole !== 'admin' && userRole !== 'principal' && userRole !== 'management') {
+    if (!hasRole(req.user, 'admin', 'principal', 'perm:admin_panel')) {
       return res.status(403).json({ status: false, message: 'Forbidden. Admin privileges required.' });
     }
 
@@ -985,8 +971,7 @@ router.put('/settings', protect, async (req, res) => {
 // GET /api/ai-assistant/usage — View Token, TTS, and Cost Statistics (Admin only)
 router.get('/usage', protect, async (req, res) => {
   try {
-    const userRole = (req.user?.role || '').toLowerCase();
-    if (userRole !== 'admin' && userRole !== 'principal' && userRole !== 'management') {
+    if (!hasRole(req.user, 'admin', 'principal', 'perm:admin_panel')) {
       return res.status(403).json({ status: false, message: 'Forbidden. Admin privileges required.' });
     }
 

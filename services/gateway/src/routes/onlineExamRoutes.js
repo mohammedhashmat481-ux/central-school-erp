@@ -1,11 +1,11 @@
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import multer from 'multer';
 import * as xlsx from 'xlsx';
 import { prisma } from '../db/prisma.js';
 import { protect, authorize } from '../middleware/authMiddleware.js';
+import { resolveUploadSubdir } from '../db/storagePaths.js';
 import {
   QUESTION_TYPES,
   OPTION_BASED_QUESTION_TYPES,
@@ -36,20 +36,32 @@ import {
 } from '../lib/onlineExam/analyticsService.js';
 
 const router = express.Router();
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
-const PAPER_UPLOAD_DIR = path.resolve(__dirname, '../../uploads/online_exams');
-if (!fs.existsSync(PAPER_UPLOAD_DIR)) {
-  fs.mkdirSync(PAPER_UPLOAD_DIR, { recursive: true });
-}
+const PAPER_UPLOAD_DIR = resolveUploadSubdir('online_exams');
+
+const ALLOWED_PAPER_EXTS = new Set(['.pdf', '.docx', '.txt', '.png', '.jpg', '.jpeg', '.webp']);
+const ALLOWED_UPLOAD_EXTS = new Set(['.pdf', '.docx', '.txt', '.png', '.jpg', '.jpeg', '.webp', '.xlsx', '.xls', '.csv']);
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 25 * 1024 * 1024 } // 25 MB max
+  limits: { fileSize: 25 * 1024 * 1024 }, // 25 MB max
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
+      return cb(new Error(`Unsupported file extension "${ext}".`));
+    }
+    cb(null, true);
+  }
 });
 
-const ALLOWED_PAPER_EXTS = new Set(['.pdf', '.docx', '.txt', '.png', '.jpg', '.jpeg', '.webp']);
+const handleExamUpload = (req, res, next) => {
+  upload.single('file')(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ success: false, message: err.message || 'Invalid file upload' });
+    }
+    next();
+  });
+};
 
 // ─── Utility Helpers ──────────────────────────────────────────────────────────
 function shuffleArray(array) {
@@ -604,7 +616,7 @@ router.delete('/questions/:id', protect, authorize('admin', 'teacher'), async (r
 });
 
 // Bulk Question Import (Excel / CSV) with duplicate detection
-router.post('/questions/import', protect, authorize('admin', 'teacher'), upload.single('file'), async (req, res) => {
+router.post('/questions/import', protect, authorize('admin', 'teacher'), handleExamUpload, async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, message: 'Please upload an Excel (.xlsx/.xls) or CSV file.' });
 
@@ -728,7 +740,7 @@ router.post('/questions/import', protect, authorize('admin', 'teacher'), upload.
 // =============================================================================
 
 // Standalone paper upload (preserves original file & extracts verification report)
-router.post('/upload-paper', protect, authorize('admin', 'teacher'), upload.single('file'), async (req, res) => {
+router.post('/upload-paper', protect, authorize('admin', 'teacher'), handleExamUpload, async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'No question paper file provided.' });
@@ -791,7 +803,7 @@ router.post('/upload-paper', protect, authorize('admin', 'teacher'), upload.sing
 });
 
 // Upload & attach question paper directly to an existing examination
-router.post('/exams/:id/paper/upload', protect, authorize('admin', 'teacher'), upload.single('file'), async (req, res) => {
+router.post('/exams/:id/paper/upload', protect, authorize('admin', 'teacher'), handleExamUpload, async (req, res) => {
   try {
     const exam = await resolveExamByIdOrCode(req.params.id);
     if (!exam) return res.status(404).json({ success: false, message: 'Examination not found.' });

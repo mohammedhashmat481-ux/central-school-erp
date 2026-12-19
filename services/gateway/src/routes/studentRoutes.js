@@ -1,13 +1,17 @@
 import express from 'express';
+import path from 'path';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
 import bcrypt from 'bcryptjs';
-import { randomUUID } from 'crypto';
+import { randomUUID, randomBytes } from 'crypto';
 import { prisma, formatLegacyId } from '../db/prisma.js';
-import { protect } from '../middleware/authMiddleware.js';
+import { protect, authorize, hasRole } from '../middleware/authMiddleware.js';
+import { markPasswordResetRequired } from '../db/securityStateStore.js';
 import cache from '../lib/cache.js';
 
-const DEFAULT_STUDENT_PASSWORD = 'Student@123';
+function generateTemporaryStudentPassword() {
+  return `Std#${randomBytes(5).toString('base64url')}`;
+}
 
 function buildStudentLoginEmail(studentName, rollNumber, studentId, standard, section, usedEmailsSet) {
   const words = String(studentName || '')
@@ -43,18 +47,17 @@ function buildStudentLoginEmail(studentName, rollNumber, studentId, standard, se
   return candidate;
 }
 
-async function provisionStudentUserAccounts(studentsList) {
+async function provisionStudentUserAccounts(studentsList, { db = prisma, deferSecurityState = false, pendingResetUserIds = null } = {}) {
   const unlinked = (studentsList || []).filter(s => s && !s.userId);
   if (unlinked.length === 0) return [];
 
-  const existingUsers = await prisma.user.findMany({
+  const existingUsers = await db.user.findMany({
     select: { email: true }
   });
   const usedEmailsSet = new Set(
     existingUsers.map(u => String(u.email || '').toLowerCase().trim()).filter(Boolean)
   );
 
-  const defaultPasswordHash = await bcrypt.hash(DEFAULT_STUDENT_PASSWORD, 10);
   const usersToCreate = [];
   const studentLinks = [];
   const generatedCredentials = [];
@@ -68,18 +71,26 @@ async function provisionStudentUserAccounts(studentsList) {
       s.section,
       usedEmailsSet
     );
+    const tempPassword = generateTemporaryStudentPassword();
+    const passwordHash = await bcrypt.hash(tempPassword, 10);
     const userId = randomUUID();
     usersToCreate.push({
       id: userId,
       name: s.name,
       email: loginEmail,
       phone: null,
-      password_hash: defaultPasswordHash,
+      password_hash: passwordHash,
+      plain_password: null,
       role: 'student',
       skip_face: true,
       skip_location: true,
       isActive: true
     });
+    if (deferSecurityState && Array.isArray(pendingResetUserIds)) {
+      pendingResetUserIds.push(userId);
+    } else {
+      markPasswordResetRequired(userId);
+    }
     studentLinks.push({
       studentDbId: s.id,
       userId,
@@ -92,13 +103,14 @@ async function provisionStudentUserAccounts(studentsList) {
       section: s.section,
       rollNumber: s.rollNumber || '',
       loginEmail,
-      password: DEFAULT_STUDENT_PASSWORD
+      temporaryPassword: tempPassword,
+      mustChangePassword: true
     });
   }
 
   const CREATE_CHUNK = 500;
   for (let i = 0; i < usersToCreate.length; i += CREATE_CHUNK) {
-    await prisma.user.createMany({
+    await db.user.createMany({
       data: usersToCreate.slice(i, i + CREATE_CHUNK),
       skipDuplicates: true
     });
@@ -109,7 +121,7 @@ async function provisionStudentUserAccounts(studentsList) {
     const chunk = studentLinks.slice(i, i + LINK_CONCURRENCY);
     await Promise.all(
       chunk.map(link =>
-        prisma.student.update({
+        db.student.update({
           where: { id: link.studentDbId },
           data: {
             userId: link.userId,
@@ -125,11 +137,37 @@ async function provisionStudentUserAccounts(studentsList) {
 
 const router = express.Router();
 
-// In-memory multer storage for file uploads (supports up to 50MB for large rosters)
+const ALLOWED_BULK_EXTENSIONS = new Set(['.xlsx', '.xls', '.csv']);
+const ALLOWED_BULK_MIMES = new Set([
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel',
+  'text/csv',
+  'application/csv',
+  'application/octet-stream'
+]);
+
+// In-memory multer storage for bulk spreadsheet uploads (strict extension & size validation)
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 } // 50MB limit
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const mime = (file.mimetype || '').toLowerCase();
+    if (!ALLOWED_BULK_EXTENSIONS.has(ext) || (mime && !ALLOWED_BULK_MIMES.has(mime))) {
+      return cb(new Error('Invalid file format. Only .xlsx, .xls, and .csv spreadsheets are permitted.'));
+    }
+    cb(null, true);
+  }
 });
+
+const handleBulkUploadMiddleware = (req, res, next) => {
+  upload.single('file')(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ status: false, message: err.message || 'Invalid upload file' });
+    }
+    next();
+  });
+};
 
 // Helper to format student fields for legacy contract compatibility
 function formatStudentItem(s) {
@@ -456,7 +494,7 @@ function normalizeRowData(row) {
 }
 
 // GET /api/students/bulk-template - Download 3-Sheet Excel Template for Bulk Student Upload
-router.get('/bulk-template', protect, async (req, res) => {
+router.get('/bulk-template', protect, authorize('admin', 'principal', 'teacher', 'perm:admin_panel'), async (req, res) => {
   try {
     const format = (req.query.format || 'xlsx').toLowerCase();
 
@@ -674,7 +712,8 @@ router.get('/bulk-template', protect, async (req, res) => {
 });
 
 // POST /api/students/bulk-upload - High-Performance Batch Upsert for 2,000+ students
-router.post('/bulk-upload', protect, upload.single('file'), async (req, res) => {
+// POST /api/students/bulk-upload - Bulk Student Upload
+router.post('/bulk-upload', protect, authorize('admin', 'principal', 'teacher', 'perm:admin_panel'), handleBulkUploadMiddleware, async (req, res) => {
   const startTime = Date.now();
   try {
     let rows = [];
@@ -870,149 +909,162 @@ router.post('/bulk-upload', protect, upload.single('file'), async (req, res) => 
       });
     }
 
-    // 3. Ultra-fast bulk insert for new students in chunks of 500
-    const CREATE_CHUNK = 500;
-    for (let i = 0; i < toCreate.length; i += CREATE_CHUNK) {
-      const chunk = toCreate.slice(i, i + CREATE_CHUNK);
-      await prisma.student.createMany({
-        data: chunk,
-        skipDuplicates: true
-      });
-    }
-
-    // 4. Concurrent batch updates for existing students
-    const UPDATE_CONCURRENCY = 50;
-    for (let i = 0; i < toUpdate.length; i += UPDATE_CONCURRENCY) {
-      const chunk = toUpdate.slice(i, i + UPDATE_CONCURRENCY);
-      await Promise.all(chunk.map(item => prisma.student.update({
-        where: { id: item.id },
-        data: {
-          name: item.data.name,
-          standard: item.data.standard,
-          section: item.data.section,
-          rollNumber: item.data.rollNumber,
-          gender: item.data.gender,
-          dob: item.data.dob,
-          satsNumber: item.data.satsNumber,
-          bloodGroup: item.data.bloodGroup,
-          category: item.data.category,
-          religion: item.data.religion,
-          motherTongue: item.data.motherTongue,
-          nationality: item.data.nationality,
-          academicYear: item.data.academicYear,
-          studentStatus: item.data.studentStatus,
-          parentName: item.data.parentName,
-          fatherName: item.data.fatherName,
-          fatherOccupation: item.data.fatherOccupation,
-          motherName: item.data.motherName,
-          motherOccupation: item.data.motherOccupation,
-          guardianName: item.data.guardianName,
-          guardianRelation: item.data.guardianRelation,
-          parentPhone: item.data.parentPhone,
-          phone: item.data.phone,
-          parentWhatsapp: item.data.parentWhatsapp,
-          emergencyContact: item.data.emergencyContact,
-          city: item.data.city,
-          state: item.data.state,
-          pincode: item.data.pincode,
-          previousSchool: item.data.previousSchool,
-          previousClass: item.data.previousClass,
-          medicalNotes: item.data.medicalNotes,
-          allergies: item.data.allergies,
-          transportRequired: item.data.transportRequired,
-          transportRoute: item.data.transportRoute,
-          hostelRequired: item.data.hostelRequired,
-          ...(item.data.parentEmail && { parentEmail: item.data.parentEmail }),
-          ...(item.data.address && { address: item.data.address })
-        }
-      })));
-    }
-
-    // 5. Auto-provision Student/Parent login accounts for any unlinked students
-    const touchedStudents = [];
-    for (let i = 0; i < candidateIds.length; i += 1000) {
-      const chunkIds = candidateIds.slice(i, i + 1000);
-      const rowsFromDb = await prisma.student.findMany({
-        where: { studentId: { in: chunkIds } },
-        select: {
-          id: true,
-          userId: true,
-          studentId: true,
-          name: true,
-          email: true,
-          rollNumber: true,
-          standard: true,
-          section: true
-        }
-      });
-      touchedStudents.push(...rowsFromDb);
-    }
-    const generatedCredentials = await provisionStudentUserAccounts(touchedStudents);
-
-    // 6. Consolidated Auto-create missing classes and synchronize live student strength
-    const classSummary = [];
-    if (touchedClasses.size > 0) {
-      const touchedList = Array.from(touchedClasses.values());
-      const standards = [...new Set(touchedList.map(t => t.standard))];
-      const sections = [...new Set(touchedList.map(t => t.section))];
-
-      const existingClasses = await prisma.class.findMany({
-        where: { standard: { in: standards }, section: { in: sections } }
-      });
-      const classMap = new Map(existingClasses.map(c => [`${c.standard}__${c.section}`, c]));
-
-      const liveCounts = await prisma.student.groupBy({
-        by: ['standard', 'section'],
-        where: { standard: { in: standards }, section: { in: sections } },
-        _count: { id: true }
-      });
-      const countMap = new Map(liveCounts.map(lc => [`${lc.standard}__${lc.section}`, lc._count.id]));
-
-      const classesToCreate = [];
-      const classesToUpdate = [];
-
-      for (const clsInfo of touchedList) {
-        const key = `${clsInfo.standard}__${clsInfo.section}`;
-        const liveEnrolledCount = countMap.get(key) || 0;
-        const existingClass = classMap.get(key);
-
-        if (existingClass) {
-          classesToUpdate.push({ id: existingClass.id, strength: liveEnrolledCount });
-          classSummary.push({
-            standard: clsInfo.standard,
-            section: clsInfo.section,
-            enrolledCount: liveEnrolledCount,
-            status: 'Updated'
-          });
-        } else {
-          classesToCreate.push({
-            standard: clsInfo.standard,
-            section: clsInfo.section,
-            board: 'CBSE',
-            strength: liveEnrolledCount
-          });
-          classSummary.push({
-            standard: clsInfo.standard,
-            section: clsInfo.section,
-            enrolledCount: liveEnrolledCount,
-            status: 'Created New Class'
-          });
-        }
-      }
-
-      if (classesToCreate.length > 0) {
-        await prisma.class.createMany({
-          data: classesToCreate,
+    const pendingResetUserIds = [];
+    const { generatedCredentials, classSummary } = await prisma.$transaction(async (tx) => {
+      // 3. Ultra-fast bulk insert for new students in chunks of 500
+      const CREATE_CHUNK = 500;
+      for (let i = 0; i < toCreate.length; i += CREATE_CHUNK) {
+        const chunk = toCreate.slice(i, i + CREATE_CHUNK);
+        await tx.student.createMany({
+          data: chunk,
           skipDuplicates: true
         });
       }
 
-      if (classesToUpdate.length > 0) {
-        await Promise.all(classesToUpdate.map(cu => prisma.class.update({
-          where: { id: cu.id },
-          data: { strength: cu.strength }
+      // 4. Concurrent batch updates for existing students
+      const UPDATE_CONCURRENCY = 50;
+      for (let i = 0; i < toUpdate.length; i += UPDATE_CONCURRENCY) {
+        const chunk = toUpdate.slice(i, i + UPDATE_CONCURRENCY);
+        await Promise.all(chunk.map(item => tx.student.update({
+          where: { id: item.id },
+          data: {
+            name: item.data.name,
+            standard: item.data.standard,
+            section: item.data.section,
+            rollNumber: item.data.rollNumber,
+            gender: item.data.gender,
+            dob: item.data.dob,
+            satsNumber: item.data.satsNumber,
+            bloodGroup: item.data.bloodGroup,
+            category: item.data.category,
+            religion: item.data.religion,
+            motherTongue: item.data.motherTongue,
+            nationality: item.data.nationality,
+            academicYear: item.data.academicYear,
+            studentStatus: item.data.studentStatus,
+            parentName: item.data.parentName,
+            fatherName: item.data.fatherName,
+            fatherOccupation: item.data.fatherOccupation,
+            motherName: item.data.motherName,
+            motherOccupation: item.data.motherOccupation,
+            guardianName: item.data.guardianName,
+            guardianRelation: item.data.guardianRelation,
+            parentPhone: item.data.parentPhone,
+            phone: item.data.phone,
+            parentWhatsapp: item.data.parentWhatsapp,
+            emergencyContact: item.data.emergencyContact,
+            city: item.data.city,
+            state: item.data.state,
+            pincode: item.data.pincode,
+            previousSchool: item.data.previousSchool,
+            previousClass: item.data.previousClass,
+            medicalNotes: item.data.medicalNotes,
+            allergies: item.data.allergies,
+            transportRequired: item.data.transportRequired,
+            transportRoute: item.data.transportRoute,
+            hostelRequired: item.data.hostelRequired,
+            ...(item.data.parentEmail && { parentEmail: item.data.parentEmail }),
+            ...(item.data.address && { address: item.data.address })
+          }
         })));
       }
+
+      // 5. Auto-provision Student/Parent login accounts for any unlinked students
+      const touchedStudents = [];
+      for (let i = 0; i < candidateIds.length; i += 1000) {
+        const chunkIds = candidateIds.slice(i, i + 1000);
+        const rowsFromDb = await tx.student.findMany({
+          where: { studentId: { in: chunkIds } },
+          select: {
+            id: true,
+            userId: true,
+            studentId: true,
+            name: true,
+            email: true,
+            rollNumber: true,
+            standard: true,
+            section: true
+          }
+        });
+        touchedStudents.push(...rowsFromDb);
+      }
+      const creds = await provisionStudentUserAccounts(touchedStudents, {
+        db: tx,
+        deferSecurityState: true,
+        pendingResetUserIds
+      });
+
+      // 6. Consolidated Auto-create missing classes and synchronize live student strength
+      const clsSummary = [];
+      if (touchedClasses.size > 0) {
+        const touchedList = Array.from(touchedClasses.values());
+        const standards = [...new Set(touchedList.map(t => t.standard))];
+        const sections = [...new Set(touchedList.map(t => t.section))];
+
+        const existingClasses = await tx.class.findMany({
+          where: { standard: { in: standards }, section: { in: sections } }
+        });
+        const classMap = new Map(existingClasses.map(c => [`${c.standard}__${c.section}`, c]));
+
+        const liveCounts = await tx.student.groupBy({
+          by: ['standard', 'section'],
+          where: { standard: { in: standards }, section: { in: sections } },
+          _count: { id: true }
+        });
+        const countMap = new Map(liveCounts.map(lc => [`${lc.standard}__${lc.section}`, lc._count.id]));
+
+        const classesToCreate = [];
+        const classesToUpdate = [];
+
+        for (const clsInfo of touchedList) {
+          const key = `${clsInfo.standard}__${clsInfo.section}`;
+          const liveEnrolledCount = countMap.get(key) || 0;
+          const existingClass = classMap.get(key);
+
+          if (existingClass) {
+            classesToUpdate.push({ id: existingClass.id, strength: liveEnrolledCount });
+            clsSummary.push({
+              standard: clsInfo.standard,
+              section: clsInfo.section,
+              enrolledCount: liveEnrolledCount,
+              status: 'Updated'
+            });
+          } else {
+            classesToCreate.push({
+              standard: clsInfo.standard,
+              section: clsInfo.section,
+              board: 'CBSE',
+              strength: liveEnrolledCount
+            });
+            clsSummary.push({
+              standard: clsInfo.standard,
+              section: clsInfo.section,
+              enrolledCount: liveEnrolledCount,
+              status: 'Created New Class'
+            });
+          }
+        }
+
+        if (classesToCreate.length > 0) {
+          await tx.class.createMany({
+            data: classesToCreate,
+            skipDuplicates: true
+          });
+        }
+
+        if (classesToUpdate.length > 0) {
+          await Promise.all(classesToUpdate.map(cu => tx.class.update({
+            where: { id: cu.id },
+            data: { strength: cu.strength }
+          })));
+        }
+      }
+
+      return { generatedCredentials: creds, classSummary: clsSummary };
+    }, { maxWait: 10000, timeout: 60000 });
+
+    for (const uId of pendingResetUserIds) {
+      markPasswordResetRequired(uId);
     }
 
     // Flush cache
@@ -1034,7 +1086,7 @@ router.post('/bulk-upload', protect, upload.single('file'), async (req, res) => 
         updated: toUpdate.length,
         failed: errors.length,
         accountsCreated: generatedCredentials.length,
-        defaultPassword: DEFAULT_STUDENT_PASSWORD,
+        defaultPassword: 'Unique temporary password generated per student (change required on first login)',
         generatedCredentials,
         durationMs,
         errors: errors.slice(0, 50),
@@ -1048,7 +1100,7 @@ router.post('/bulk-upload', protect, upload.single('file'), async (req, res) => 
 });
 
 // GET /api/students/next-admission-number - Auto-suggest next unique admission number
-router.get('/next-admission-number', protect, async (req, res) => {
+router.get('/next-admission-number', protect, authorize('admin', 'principal', 'teacher', 'perm:admin_panel'), async (req, res) => {
   try {
     const year = new Date().getFullYear();
     let count = 0;
@@ -1071,7 +1123,7 @@ router.get('/next-admission-number', protect, async (req, res) => {
 });
 
 // GET /api/students - List students with optional class, section, search & pagination
-router.get('/', protect, async (req, res) => {
+router.get('/', protect, authorize('admin', 'principal', 'teacher', 'accountant', 'perm:admin_panel'), async (req, res) => {
   try {
     const {
       standard,
@@ -1174,18 +1226,9 @@ router.get('/me', protect, async (req, res) => {
       return res.json({ status: true, data: formatStudentItem(student) });
     }
 
-    res.json({
-      status: true,
-      data: {
-        _id: "std-me-101",
-        id: "std-me-101",
-        studentId: "ADM-2026-101",
-        admissionNumber: "ADM-2026-101",
-        name: req.user.name || "Rahul Student",
-        standard: "5th",
-        section: "A",
-        rollNumber: "101"
-      }
+    return res.status(404).json({
+      status: false,
+      message: 'No linked student record found for this account'
     });
   } catch (err) {
     res.status(500).json({ status: false, message: err.message });
@@ -1281,7 +1324,7 @@ router.put('/me', protect, async (req, res) => {
   }
 });
 
-// GET /api/students/:id - Get single student details
+// GET /api/students/:id - Get single student details (staff or owning student/parent only)
 router.get('/:id', protect, async (req, res) => {
   try {
     const student = await prisma.student.findFirst({
@@ -1298,14 +1341,24 @@ router.get('/:id', protect, async (req, res) => {
       return res.status(404).json({ status: false, message: 'Student not found' });
     }
 
+    if (!hasRole(req.user, 'admin', 'principal', 'teacher', 'accountant', 'perm:admin_panel')) {
+      const userEmail = (req.user.email || '').toLowerCase().trim();
+      const ownsStudent =
+        (student.userId && student.userId === req.user.id) ||
+        (userEmail && ((student.email || '').toLowerCase().trim() === userEmail || (student.parentEmail || '').toLowerCase().trim() === userEmail));
+      if (!ownsStudent) {
+        return res.status(403).json({ status: false, message: 'Access denied for this student record' });
+      }
+    }
+
     res.json({ status: true, success: true, student: formatStudentItem(student), data: formatStudentItem(student) });
   } catch (err) {
     res.status(500).json({ status: false, message: err.message });
   }
 });
 
-// POST /api/students - Register/Add new student profile (Admin protected)
-router.post('/', protect, async (req, res) => {
+// POST /api/students - Register/Add new student profile (Admin / Principal / Teacher protected)
+router.post('/', protect, authorize('admin', 'principal', 'teacher', 'perm:admin_panel'), async (req, res) => {
   try {
     const payload = req.body || {};
     const {
@@ -1420,73 +1473,82 @@ router.post('/', protect, async (req, res) => {
     const cleanPhone = String(parentPhone).replace(/\D/g, '').slice(-10);
     const cleanWhatsapp = parentWhatsapp ? String(parentWhatsapp).replace(/\D/g, '').slice(-10) : '';
 
-    const created = await prisma.student.create({
-      data: {
-        studentId: finalAdmissionNo,
-        satsNumber: satsNumber ? String(satsNumber).trim() : '',
-        name: finalName,
-        dob: cleanDob,
-        gender: gender || 'Male',
-        standard: finalStandard,
-        section: finalSection,
-        rollNumber: rollNumber ? String(rollNumber).trim() : null,
-        admissionDate: cleanAdmDate,
-        academicYear: String(academicYear || '2026-2027').trim(),
-        studentStatus: String(studentStatus || 'Active').trim(),
-        bloodGroup: bloodGroup ? String(bloodGroup).trim() : '',
-        category: category ? String(category).trim() : 'General',
-        religion: religion ? String(religion).trim() : '',
-        motherTongue: motherTongue ? String(motherTongue).trim() : '',
-        nationality: nationality ? String(nationality).trim() : 'Indian',
-        parentName: finalParentName,
-        fatherName: fatherName ? String(fatherName).trim() : '',
-        fatherOccupation: fatherOccupation ? String(fatherOccupation).trim() : '',
-        motherName: motherName ? String(motherName).trim() : '',
-        motherOccupation: motherOccupation ? String(motherOccupation).trim() : '',
-        guardianName: guardianName ? String(guardianName).trim() : '',
-        guardianRelation: guardianRelation ? String(guardianRelation).trim() : '',
-        parentPhone: cleanPhone,
-        phone: cleanPhone,
-        parentWhatsapp: cleanWhatsapp,
-        parentEmail: parentEmail ? String(parentEmail).trim() : null,
-        emergencyContact: emergencyContact ? String(emergencyContact).trim() : '',
-        address: address ? String(address).trim() : null,
-        city: city ? String(city).trim() : '',
-        state: state ? String(state).trim() : '',
-        pincode: pincode ? String(pincode).trim() : '',
-        previousSchool: previousSchool ? String(previousSchool).trim() : '',
-        previousClass: previousClass ? String(previousClass).trim() : '',
-        medicalNotes: medicalNotes ? String(medicalNotes).trim() : '',
-        allergies: allergies ? String(allergies).trim() : '',
-        transportRequired: Boolean(transportRequired),
-        transportRoute: transportRoute ? String(transportRoute).trim() : '',
-        hostelRequired: Boolean(hostelRequired),
-        photoUrl: photoUrl || null
-      }
-    });
+    const pendingResetIds = [];
+    const { created, generatedCredentials } = await prisma.$transaction(async (tx) => {
+      const stu = await tx.student.create({
+        data: {
+          studentId: finalAdmissionNo,
+          satsNumber: satsNumber ? String(satsNumber).trim() : '',
+          name: finalName,
+          dob: cleanDob,
+          gender: gender || 'Male',
+          standard: finalStandard,
+          section: finalSection,
+          rollNumber: rollNumber ? String(rollNumber).trim() : null,
+          admissionDate: cleanAdmDate,
+          academicYear: String(academicYear || '2026-2027').trim(),
+          studentStatus: String(studentStatus || 'Active').trim(),
+          bloodGroup: bloodGroup ? String(bloodGroup).trim() : '',
+          category: category ? String(category).trim() : 'General',
+          religion: religion ? String(religion).trim() : '',
+          motherTongue: motherTongue ? String(motherTongue).trim() : '',
+          nationality: nationality ? String(nationality).trim() : 'Indian',
+          parentName: finalParentName,
+          fatherName: fatherName ? String(fatherName).trim() : '',
+          fatherOccupation: fatherOccupation ? String(fatherOccupation).trim() : '',
+          motherName: motherName ? String(motherName).trim() : '',
+          motherOccupation: motherOccupation ? String(motherOccupation).trim() : '',
+          guardianName: guardianName ? String(guardianName).trim() : '',
+          guardianRelation: guardianRelation ? String(guardianRelation).trim() : '',
+          parentPhone: cleanPhone,
+          phone: cleanPhone,
+          parentWhatsapp: cleanWhatsapp,
+          parentEmail: parentEmail ? String(parentEmail).trim() : null,
+          emergencyContact: emergencyContact ? String(emergencyContact).trim() : '',
+          address: address ? String(address).trim() : null,
+          city: city ? String(city).trim() : '',
+          state: state ? String(state).trim() : '',
+          pincode: pincode ? String(pincode).trim() : '',
+          previousSchool: previousSchool ? String(previousSchool).trim() : '',
+          previousClass: previousClass ? String(previousClass).trim() : '',
+          medicalNotes: medicalNotes ? String(medicalNotes).trim() : '',
+          allergies: allergies ? String(allergies).trim() : '',
+          transportRequired: Boolean(transportRequired),
+          transportRoute: transportRoute ? String(transportRoute).trim() : '',
+          hostelRequired: Boolean(hostelRequired),
+          photoUrl: photoUrl || null
+        }
+      });
 
-    // Auto-create login account for the newly admitted student/parent
-    let generatedCredentials = null;
-    try {
-      const creds = await provisionStudentUserAccounts([created]);
+      // Atomically provision login account & link userId inside the same DB transaction
+      const creds = await provisionStudentUserAccounts([stu], {
+        db: tx,
+        deferSecurityState: true,
+        pendingResetUserIds: pendingResetIds
+      });
       if (creds.length > 0) {
-        generatedCredentials = creds[0];
-        created.userId = (await prisma.student.findUnique({ where: { id: created.id }, select: { userId: true, email: true } }))?.userId || created.userId;
-        created.email = creds[0].loginEmail;
+        const linked = await tx.student.findUnique({ where: { id: stu.id }, select: { userId: true, email: true } });
+        if (linked?.userId) stu.userId = linked.userId;
+        stu.email = creds[0].loginEmail;
       }
-    } catch (credErr) {
-      console.warn('Auto-provision student login skipped:', credErr.message);
-    }
 
-    // Sync class strength and flush cache
-    try {
-      const enrolled = await prisma.student.count({
+      // Sync class strength atomically
+      const enrolled = await tx.student.count({
         where: { standard: finalStandard, section: finalSection }
       });
-      await prisma.class.updateMany({
+      await tx.class.updateMany({
         where: { standard: finalStandard, section: finalSection },
         data: { strength: enrolled }
       });
+
+      return { created: stu, generatedCredentials: creds[0] || null };
+    }, { maxWait: 10000, timeout: 30000 });
+
+    for (const uId of pendingResetIds) {
+      markPasswordResetRequired(uId);
+    }
+
+    try {
       cache.flush('master:');
       cache.flush('student:');
     } catch (_) {}
@@ -1507,8 +1569,8 @@ router.post('/', protect, async (req, res) => {
   }
 });
 
-// PUT /api/students/:id - Edit/Update student details (Admin protected)
-router.put('/:id', protect, async (req, res) => {
+// PUT /api/students/:id - Edit/Update student details (Admin / Principal / Teacher protected)
+router.put('/:id', protect, authorize('admin', 'principal', 'teacher', 'perm:admin_panel'), async (req, res) => {
   try {
     const id = req.params.id;
     const payload = req.body || {};
@@ -1703,8 +1765,8 @@ router.put('/:id', protect, async (req, res) => {
   }
 });
 
-// DELETE /api/students/:id - Remove student (Admin protected)
-router.delete('/:id', protect, async (req, res) => {
+// DELETE /api/students/:id - Remove student (Admin / Principal protected)
+router.delete('/:id', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const id = req.params.id;
     const existing = await prisma.student.findFirst({

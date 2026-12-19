@@ -2,9 +2,9 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
-import { fileURLToPath } from 'url';
 import { prisma } from '../db/prisma.js';
-import { protect } from '../middleware/authMiddleware.js';
+import { protect, hasRole } from '../middleware/authMiddleware.js';
+import { resolveUploadSubdir } from '../db/storagePaths.js';
 import {
   generateTopicSummary,
   answerSummaryFollowUp,
@@ -14,14 +14,8 @@ import { extractPdfText } from '../lib/pdf/ragService.js';
 import { sanitizeForDb } from '../lib/studyMaterial/studyMaterialService.js';
 import { redactSecrets } from '../lib/ai/providers.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
 // Temporary upload folder for quick chapter PDFs (auto-deleted immediately after text extraction)
-const tempSummaryUploadDir = path.resolve(__dirname, '../../uploads/summary_tmp');
-if (!fs.existsSync(tempSummaryUploadDir)) {
-  fs.mkdirSync(tempSummaryUploadDir, { recursive: true });
-}
+const tempSummaryUploadDir = resolveUploadSubdir('summary_tmp');
 
 const summaryUpload = multer({
   storage: multer.diskStorage({
@@ -56,6 +50,13 @@ const handleQuickPdfUpload = (req, res, next) => {
 };
 
 const router = express.Router();
+
+function canAccessSummary(user, summaryRecord) {
+  if (!user || !summaryRecord) return false;
+  if (hasRole(user, 'admin', 'principal')) return true;
+  const userId = user.id || user._id;
+  return Boolean(summaryRecord.userId && userId && summaryRecord.userId === userId);
+}
 
 function sendAiErrorResponse(res, err, fallbackMsg) {
   const safeDetail = redactSecrets(err.message || '').slice(0, 220);
@@ -325,9 +326,12 @@ router.post('/summary', protect, handleSaveOrGenerateSummary);
 router.get('/summary/history', protect, async (req, res) => {
   try {
     const userId = req.user?.id || req.user?._id;
+    if (!userId) {
+      return res.status(401).json({ status: false, message: 'Not authorized' });
+    }
 
     const summaries = await prisma.topicSummary.findMany({
-      where: userId ? { userId } : {},
+      where: { userId },
       orderBy: { createdAt: 'desc' },
       take: 40
     });
@@ -341,7 +345,7 @@ router.get('/summary/history', protect, async (req, res) => {
 
 /**
  * GET /api/summary/:id
- * Retrieve specific saved summary
+ * Retrieve specific saved summary (owner or Admin/Principal only)
  */
 router.get('/summary/:id', protect, async (req, res) => {
   try {
@@ -349,6 +353,9 @@ router.get('/summary/:id', protect, async (req, res) => {
     const summary = await prisma.topicSummary.findUnique({ where: { id } });
     if (!summary) {
       return res.status(404).json({ status: false, message: 'Summary not found.' });
+    }
+    if (!canAccessSummary(req.user, summary)) {
+      return res.status(403).json({ status: false, message: 'Unauthorized to access this summary.' });
     }
     return res.json({ status: true, data: summary });
   } catch (err) {
@@ -358,12 +365,11 @@ router.get('/summary/:id', protect, async (req, res) => {
 
 /**
  * PUT /api/summary/:id
- * Update / Edit saved summary content
+ * Update / Edit saved summary content (owner or Admin/Principal only)
  */
 router.put('/summary/:id', protect, async (req, res) => {
   try {
     const { id } = req.params;
-    const userId = req.user?.id || req.user?._id;
     const { title, summary } = req.body;
 
     const existing = await prisma.topicSummary.findUnique({ where: { id } });
@@ -371,7 +377,7 @@ router.put('/summary/:id', protect, async (req, res) => {
       return res.status(404).json({ status: false, message: 'Summary not found.' });
     }
 
-    if (existing.userId && existing.userId !== userId) {
+    if (!canAccessSummary(req.user, existing)) {
       return res.status(403).json({ status: false, message: 'Unauthorized to modify this summary.' });
     }
 
@@ -399,14 +405,13 @@ router.put('/summary/:id', protect, async (req, res) => {
 router.delete('/summary/:id', protect, async (req, res) => {
   try {
     const { id } = req.params;
-    const userId = req.user?.id || req.user?._id;
 
     const existing = await prisma.topicSummary.findUnique({ where: { id } });
     if (!existing) {
       return res.status(404).json({ status: false, message: 'Summary not found.' });
     }
 
-    if (existing.userId && existing.userId !== userId) {
+    if (!canAccessSummary(req.user, existing)) {
       return res.status(403).json({ status: false, message: 'Unauthorized to delete this summary.' });
     }
 

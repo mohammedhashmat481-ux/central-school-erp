@@ -36,8 +36,11 @@ import noticeRoutes from './src/routes/noticeRoutes.js';
 import expenseRoutes from './src/routes/expenseRoutes.js';
 import teacherWorkRoutes from './src/routes/teacherWorkRoutes.js';
 import parentNoticeRoutes from './src/routes/parentNoticeRoutes.js';
-import connectMongo from './src/config/mongo.js';
 import { validateAiConfig } from './src/lib/ai/providers.js';
+import { validateSecurityConfig, isProductionEnv } from './src/config/jwt.js';
+import { protectPrivateUploads } from './src/middleware/uploadSecurity.js';
+import { syncSecurityStateWithDatabase } from './src/db/securityStateStore.js';
+import { ensurePersistentStorage, getUploadsRootDir } from './src/db/storagePaths.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -46,6 +49,12 @@ const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.join(__dirname, '.env') });
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 dotenv.config();
+
+// Ensure persistent storage directories and non-destructive JSON seeds are ready
+ensurePersistentStorage({ logger: console });
+
+// Validate JWT & security configuration on startup (fails fast in production if insecure)
+validateSecurityConfig();
 
 // Validate that GEMINI_MODEL and GROQ_MODEL exist at startup
 try {
@@ -94,13 +103,21 @@ app.use((req, res, next) => {
   next();
 });
 
-// Static uploads directory — with 7-day browser cache
-app.use('/uploads', express.static(path.join(__dirname, 'uploads'), {
+// Static uploads directory — private directories gated by JWT + RBAC/ownership; public branding stays cacheable
+app.use('/uploads', protectPrivateUploads, express.static(getUploadsRootDir(), {
   maxAge: '7d',
   etag: true,
   lastModified: true,
-  setHeaders: (res) => {
-    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+  setHeaders: (res, filePath) => {
+    const normalized = String(filePath || '').replace(/\\/g, '/').toLowerCase();
+    const isPrivate = ['/expenses/', '/online_exams/', '/resources/', '/study-materials/', '/employee_docs/', '/summary_tmp/']
+      .some((seg) => normalized.includes(seg));
+    if (isPrivate) {
+      res.setHeader('Cache-Control', 'private, no-store');
+    } else {
+      res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
   }
 }));
 
@@ -198,36 +215,96 @@ io.on('connection', (socket) => {
   });
 });
 
-import { execSync } from 'child_process';
+import fs from 'fs';
 import prisma from './src/db/prisma.js';
 
-async function initRemoteDbIfNeeded() {
-  const dbUrl = process.env.DATABASE_URL;
-  if (!dbUrl || dbUrl.includes('hostname') || dbUrl.includes('localhost')) {
-    console.warn('ℹ️ Running with fallback demo data. Add a live PostgreSQL DATABASE_URL to persist data.');
-    return;
+/**
+ * Verifies PostgreSQL readiness and Prisma migration status without ever mutating schema or data.
+ * In production, refuses to boot cleanly if required tables or migrations are missing/unapplied.
+ */
+async function verifyDatabaseSchemaReady() {
+  const prod = isProductionEnv();
+  const failOrWarn = (msg) => {
+    if (prod) {
+      console.error(`❌ [DB FATAL] ${msg}`);
+      server.close(() => process.exit(1));
+      setTimeout(() => process.exit(1), 500).unref();
+      return false;
+    }
+    console.warn(`⚠️ [DB WARNING] ${msg}`);
+    return true;
+  };
+
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+  } catch (err) {
+    return failOrWarn(`Cannot reach PostgreSQL database (${err.message}). Verify DATABASE_URL and database health.`);
   }
 
   try {
-    console.log('🔄 Checking PostgreSQL connection and synchronizing tables...');
-    execSync('npx prisma db push --skip-generate --accept-data-loss', { stdio: 'inherit' });
-    console.log('✅ PostgreSQL tables verified/created via prisma db push.');
+    const tableCheck = await prisma.$queryRaw`
+      SELECT
+        to_regclass('public."User"')::text AS "userTable",
+        to_regclass('public."OnlineExam"')::text AS "onlineExamTable",
+        to_regclass('public."ExpenseCategory"')::text AS "expenseCategoryTable",
+        to_regclass('public."Expense"')::text AS "expenseTable",
+        to_regclass('public."_prisma_migrations"')::text AS "migrationsTable"
+    `;
+    const row = tableCheck?.[0] || {};
+    const missingTables = [];
+    if (!row.userTable) missingTables.push('User');
+    if (!row.onlineExamTable) missingTables.push('OnlineExam');
+    if (!row.expenseCategoryTable) missingTables.push('ExpenseCategory');
+    if (!row.expenseTable) missingTables.push('Expense');
 
-    const userCount = await prisma.user.count().catch(() => 0);
-    if (userCount === 0) {
-      console.log('🌱 Database is empty. Bootstrapping fresh school account...');
-      execSync('node scripts/seedFreshSchool.js', { stdio: 'inherit' });
-      console.log('✅ Fresh school account bootstrapped!');
+    if (missingTables.length > 0) {
+      return failOrWarn(
+        `Missing required PostgreSQL tables (${missingTables.join(', ')}). Run "npx prisma migrate deploy" explicitly before starting gateway.`
+      );
     }
+
+    const migrationsDir = path.join(__dirname, 'prisma', 'migrations');
+    const localMigrations = fs.existsSync(migrationsDir)
+      ? fs
+          .readdirSync(migrationsDir, { withFileTypes: true })
+          .filter((d) => d.isDirectory() && fs.existsSync(path.join(migrationsDir, d.name, 'migration.sql')))
+          .map((d) => d.name)
+          .sort()
+      : [];
+
+    if (localMigrations.length > 0) {
+      if (!row.migrationsTable) {
+        return failOrWarn(
+          'Missing "_prisma_migrations" table. Baseline existing database and run "npx prisma migrate deploy" explicitly before starting gateway.'
+        );
+      }
+      const appliedRows = await prisma.$queryRaw`
+        SELECT "migration_name"
+        FROM "_prisma_migrations"
+        WHERE "finished_at" IS NOT NULL
+          AND "rolled_back_at" IS NULL
+      `;
+      const appliedSet = new Set((appliedRows || []).map((r) => r.migration_name));
+      const pending = localMigrations.filter((m) => !appliedSet.has(m));
+      if (pending.length > 0) {
+        return failOrWarn(
+          `Unapplied Prisma migrations detected (${pending.join(', ')}). Run "npx prisma migrate deploy" explicitly before starting gateway.`
+        );
+      }
+    }
+
+    console.log('✅ PostgreSQL schema & Prisma migrations verified cleanly (read-only startup check).');
+    return true;
   } catch (err) {
-    console.warn('⚠️ Database auto-initialization skipped or failed:', err.message);
+    return failOrWarn(`Failed verifying PostgreSQL schema/migrations (${err.message}).`);
   }
 }
 
 server.listen(PORT, async () => {
   console.log(`🚀 Qelvora School CRM Gateway Server running on port ${PORT}`);
-  await connectMongo();
-  await initRemoteDbIfNeeded();
+  const dbReady = await verifyDatabaseSchemaReady();
+  if (!dbReady) return;
+  await syncSecurityStateWithDatabase(prisma);
 });
 
 export { app, server, io };

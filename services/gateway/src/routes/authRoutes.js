@@ -2,101 +2,35 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { prisma, formatLegacyId } from '../db/prisma.js';
-import { protect } from '../middleware/authMiddleware.js';
+import { protect, sanitizeUserObject, invalidateUserAuthCache } from '../middleware/authMiddleware.js';
+import { getJwtSecret, getJwtExpiresIn } from '../config/jwt.js';
+import {
+  clearPasswordResetRequired,
+  getUserTokenVersion,
+  incrementUserTokenVersion,
+  isPasswordResetRequired,
+  reconcileUserSecurityFromDb
+} from '../db/securityStateStore.js';
 
 const router = express.Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_school_crm_platform_2026';
-const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 
-const DEMO_USERS = {
-  "admin@qelvora.in": {
-    id: "admin-uuid-101",
-    name: "Admin User",
-    email: "admin@qelvora.in",
-    role: "admin",
-    skip_face: true,
-    skip_location: true
-  },
-  "rajesh.sharma@qelvora.in": {
-    id: "teacher-uuid-102",
-    name: "Dr. Rajesh Sharma",
-    email: "rajesh.sharma@qelvora.in",
-    role: "teacher",
-    skip_face: true,
-    skip_location: true
-  },
-  "student@example.com": {
-    id: "student-uuid-103",
-    name: "Rahul Student",
-    email: "student@example.com",
-    role: "student",
-    skip_face: true,
-    skip_location: true
-  },
-  "parent@example.com": {
-    id: "parent-uuid-104",
-    name: "Mr. & Mrs. Sharma",
-    email: "parent@example.com",
-    role: "parent",
-    skip_face: true,
-    skip_location: true
-  },
-  "aarav.sharma@qelvora.in": {
-    id: "aarav-uuid-105",
-    name: "Aarav Sharma (Student & Parents)",
-    email: "aarav.sharma@qelvora.in",
-    role: "student",
-    skip_face: true,
-    skip_location: true
-  },
-  "priya.patel@qelvora.in": {
-    id: "teacher-uuid-106",
-    name: "Priya Patel",
-    email: "priya.patel@qelvora.in",
-    role: "teacher",
-    skip_face: true,
-    skip_location: true
-  },
-  // School CRM demo aliases
-  "admin@schoolcrm.in": {
-    id: "admin-uuid-101",
-    name: "Admin User",
-    email: "admin@qelvora.in",
-    role: "admin",
-    skip_face: true,
-    skip_location: true
-  },
-  "priya.patel@schoolcrm.in": {
-    id: "teacher-uuid-106",
-    name: "Priya Patel",
-    email: "priya.patel@qelvora.in",
-    role: "teacher",
-    skip_face: true,
-    skip_location: true
-  },
-  "aarav.sharma@schoolcrm.in": {
-    id: "aarav-uuid-105",
-    name: "Aarav Sharma (Student & Parents)",
-    email: "aarav.sharma@qelvora.in",
-    role: "student",
-    skip_face: true,
-    skip_location: true
-  },
-  "rajesh.sharma@schoolcrm.in": {
-    id: "teacher-uuid-102",
-    name: "Dr. Rajesh Sharma",
-    email: "rajesh.sharma@qelvora.in",
-    role: "teacher",
-    skip_face: true,
-    skip_location: true
-  }
-};
+const SELF_REGISTER_ALLOWED_ROLES = new Set(['teacher', 'educator', 'faculty', 'student', 'parent', 'accountant', 'receptionist']);
 
-const generateToken = (user) => {
+const generateToken = (user, options = {}) => {
+  const tv = getUserTokenVersion(user.id);
+  const payload = {
+    id: user.id,
+    email: user.email,
+    role: user.role,
+    name: user.name,
+    tv,
+    iatMs: Date.now(),
+    ...(options.isImpersonated ? { isImpersonated: true, impersonatedBy: options.impersonatedBy } : {})
+  };
   return jwt.sign(
-    { id: user.id, email: user.email, role: user.role, name: user.name },
-    JWT_SECRET,
-    { expiresIn: JWT_EXPIRES_IN }
+    payload,
+    getJwtSecret(),
+    { expiresIn: options.expiresIn || getJwtExpiresIn() }
   );
 };
 
@@ -112,16 +46,9 @@ router.post('/check-user', async (req, res) => {
     const cleanEmail = email ? email.toLowerCase().trim() : '';
 
     if (cleanEmail) {
-      try {
-        const existing = await prisma.user.findUnique({ where: { email: cleanEmail } });
-        if (existing) {
-          return res.json({ status: false, message: 'Email address is already registered' });
-        }
-      } catch (dbErr) {
-        // Fallback check against demo users
-        if (DEMO_USERS[cleanEmail]) {
-          return res.json({ status: false, message: 'Email address is already registered' });
-        }
+      const existing = await prisma.user.findUnique({ where: { email: cleanEmail } });
+      if (existing) {
+        return res.json({ status: false, message: 'Email address is already registered' });
       }
     }
 
@@ -161,9 +88,19 @@ router.post('/login', async (req, res) => {
       });
     }
 
+    await reconcileUserSecurityFromDb(prisma, user.id);
+
     const formattedUser = await getEnrichedUserProfile(user);
+    if (formattedUser.roleActive === false) {
+      return res.status(403).json({
+        status: false,
+        message: 'Your assigned role has been disabled by the Administrator.'
+      });
+    }
+
     const token = generateToken(formattedUser);
     const requiresFace = !user.skip_face && user.face_embeddings && user.face_embeddings.length > 0;
+    const mustChangePassword = isPasswordResetRequired(user.id);
 
     res.json({
       status: true,
@@ -172,6 +109,7 @@ router.post('/login', async (req, res) => {
       token: token,
       user_id: formattedUser.id,
       requires_face_verification: requiresFace,
+      mustChangePassword,
       user: formattedUser
     });
   } catch (err) {
@@ -194,13 +132,15 @@ router.post('/register', async (req, res) => {
     }
 
     const hashedPassword = await bcrypt.hash(password, 12);
-    const resolvedRole = role || 'teacher';
+    const requestedRole = (role || designation || 'teacher').toLowerCase().trim();
+    const resolvedRole = SELF_REGISTER_ALLOWED_ROLES.has(requestedRole) ? requestedRole : 'teacher';
+
     const user = await prisma.user.create({
       data: {
         name,
         email: cleanEmail,
         password_hash: hashedPassword,
-        plain_password: password,
+        plain_password: null,
         role: resolvedRole,
         phone: phone || null,
         skip_face: true,
@@ -220,10 +160,12 @@ router.post('/register', async (req, res) => {
           phone: phone || null,
           department: 'Academic Faculty',
           designation: designation || 'Teacher',
-          plain_password: password
+          plain_password: null
         }
       }).catch(() => {});
     }
+
+    await reconcileUserSecurityFromDb(prisma, user.id);
 
     const formattedUser = await getEnrichedUserProfile(user);
 
@@ -247,20 +189,25 @@ const TEACHER_EXTENDED_PROFILES = new Map();
 // Helper to get enriched user profile
 async function getEnrichedUserProfile(user) {
   if (!user) return user;
-  const base = formatLegacyId(user);
+  const base = sanitizeUserObject(formatLegacyId(user));
   const roleLower = (user.role || '').toLowerCase();
 
   let permissions = [];
   let grantAdminPrivilege = false;
+  let roleActive = true;
 
-  if (roleLower === 'admin' || roleLower === 'superadmin') {
+  if (roleLower === 'admin' || roleLower === 'superadmin' || roleLower === 'super_admin' || roleLower === 'administrator') {
     grantAdminPrivilege = true;
     permissions = [
       'dashboard',
       'attendance',
+      'reports',
+      'ai_assist',
       'admin_panel',
+      'parents_management',
       'student_attendance',
       'fees_management',
+      'expense_management',
       'student_promotion',
       'examination',
       'online_exam',
@@ -280,12 +227,15 @@ async function getEnrichedUserProfile(user) {
       if (roleRecord) {
         permissions = Array.isArray(roleRecord.permissions) ? roleRecord.permissions : [];
         grantAdminPrivilege = Boolean(roleRecord.grantAdminPrivilege);
+        roleActive = roleRecord.isActive !== false && roleRecord.isEnabled !== false;
       }
     } catch (_) {}
   }
 
   base.permissions = permissions;
   base.grantAdminPrivilege = grantAdminPrivilege;
+  base.roleActive = roleActive;
+  base.mustChangePassword = isPasswordResetRequired(user.id);
 
   // 1. If Teacher / Educator
   if (roleLower === 'teacher' || roleLower === 'educator' || roleLower === 'faculty') {
@@ -387,13 +337,12 @@ async function getEnrichedUserProfile(user) {
       });
       if (!student && roleLower === 'parent') {
         student = await prisma.student.findFirst({
-          where: { parentName: { contains: user.name, mode: 'insensitive' } }
-        });
-      }
-      // If student still null, grab first available student so portal never crashes
-      if (!student) {
-        student = await prisma.student.findFirst({
-          where: { standard: '10th', section: 'A' }
+          where: {
+            OR: [
+              { parentEmail: { equals: user.email, mode: 'insensitive' } },
+              { parentName: { equals: user.name, mode: 'insensitive' } }
+            ]
+          }
         });
       }
     } catch (_) {}
@@ -450,14 +399,49 @@ router.post('/change-password', protect, async (req, res) => {
       data: { password_hash: hashedPassword }
     });
 
+    clearPasswordResetRequired(dbUser.id);
+    incrementUserTokenVersion(dbUser.id);
+    invalidateUserAuthCache(dbUser.id);
+
+    await prisma.securityAuditLog.create({
+      data: {
+        userOrRole: dbUser.email || dbUser.id,
+        action: 'USER_PASSWORD_CHANGED',
+        details: `Self-service password update completed for targetUser=${dbUser.id}`,
+        ipAddress: req.ip || null
+      }
+    }).catch(() => {});
+
+    const refreshedProfile = await getEnrichedUserProfile(dbUser);
+    const freshToken = generateToken(refreshedProfile);
+
     return res.json({
       status: true,
       success: true,
-      message: 'Password updated successfully'
+      message: 'Password updated successfully',
+      token: freshToken,
+      access_token: freshToken,
+      mustChangePassword: false,
+      user: refreshedProfile
     });
   } catch (err) {
     return res.status(500).json({ status: false, message: err.message || 'Failed to update password' });
   }
+});
+
+// POST /api/auth/logout
+router.post('/logout', protect, async (req, res) => {
+  incrementUserTokenVersion(req.user.id);
+  invalidateUserAuthCache(req.user.id);
+  await prisma.securityAuditLog.create({
+    data: {
+      userOrRole: req.user.email || req.user.id,
+      action: 'USER_LOGOUT',
+      details: `User logged out targetUser=${req.user.id}`,
+      ipAddress: req.ip || null
+    }
+  }).catch(() => {});
+  return res.json({ status: true, success: true, message: 'Logged out successfully' });
 });
 
 // GET /api/auth/profile & /api/auth/me
@@ -510,6 +494,7 @@ router.put('/teacher/profile', protect, async (req, res) => {
           }
         });
       } catch (_) {}
+      invalidateUserAuthCache(req.user.id);
     }
 
     const enriched = await getEnrichedUserProfile({
@@ -588,14 +573,14 @@ router.post('/attendance/punch-out', protect, async (req, res) => {
 });
 
 // GET /api/auth/kiosk/:employee_id
-router.get('/kiosk/:employee_id', async (req, res) => {
+router.get('/kiosk/:employee_id', protect, async (req, res) => {
   try {
     const eid = req.params.employee_id;
     let teacher = await prisma.teacher.findFirst({
       where: { OR: [{ employeeId: eid }, { name: { contains: eid, mode: 'insensitive' } }] }
     });
     if (!teacher) {
-      teacher = { name: 'Dr. Rajesh Sharma', employeeId: eid, department: 'Mathematics' };
+      return res.status(404).json({ status: false, message: 'Employee record not found' });
     }
     res.json({
       status: true,
@@ -607,20 +592,12 @@ router.get('/kiosk/:employee_id', async (req, res) => {
       }
     });
   } catch (err) {
-    res.json({
-      status: true,
-      data: {
-        employee_id: req.params.employee_id,
-        name: 'Faculty Staff',
-        department: 'Teaching',
-        hours_per_day: 8
-      }
-    });
+    return res.status(500).json({ status: false, message: 'Failed to load employee kiosk record' });
   }
 });
 
 // POST /api/auth/kiosk/logout
-router.post('/kiosk/logout', async (req, res) => {
+router.post('/kiosk/logout', protect, async (req, res) => {
   res.json({
     status: true,
     message: 'Kiosk logout successfully processed'
@@ -632,18 +609,11 @@ router.post('/verify-face', protect, async (req, res) => {
   res.json({ status: true, verified: true, message: 'Face verified successfully' });
 });
 
-// POST /api/auth/face-login
+// POST /api/auth/face-login (Disabled without verified biometric enrollment token)
 router.post('/face-login', async (req, res) => {
-  const { user_id } = req.body;
-  let user = DEMO_USERS["admin@qelvora.in"];
-  const formattedUser = formatLegacyId(user);
-  const token = generateToken(formattedUser);
-  res.json({
-    status: true,
-    access_token: token,
-    token: token,
-    user_id: formattedUser.id,
-    user: formattedUser
+  return res.status(403).json({
+    status: false,
+    message: 'Direct passwordless face-login is disabled for security. Please authenticate using your credentials.'
   });
 });
 
@@ -662,6 +632,7 @@ router.put('/profile', protect, async (req, res) => {
         }
       });
     } catch (_) {}
+    invalidateUserAuthCache(req.user.id);
 
     const enriched = await getEnrichedUserProfile(updatedUser);
     res.json({ status: true, success: true, data: enriched });

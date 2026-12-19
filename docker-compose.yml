@@ -56,7 +56,7 @@ services:
       - REDIS_URL=redis://redis:6379
       - AI_SERVICE_URL=http://ai:5000
       - AI_INTERNAL_SECRET=${AI_INTERNAL_SECRET:-internal_shared_secret_school_crm_ai_service_token}
-      - JWT_SECRET=${JWT_SECRET:-super_secret_jwt_key_school_crm_platform_2026}
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET must be explicitly configured in .env (>=32 random chars)}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
       - GEMINI_FALLBACK_MODEL=${GEMINI_FALLBACK_MODEL:-gemini-3.5-flash-lite}
       - GEMINI_FALLBACK_MODELS=${GEMINI_FALLBACK_MODELS:-gemini-3.5-flash-lite,gemini-flash-lite-latest}
@@ -68,6 +68,11 @@ services:
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - ENABLE_MOCK_AI=${ENABLE_MOCK_AI:-true}
+      - PERSISTENT_DB_DIR=${PERSISTENT_DB_DIR:-/app/persistent-db}
+      - UPLOADS_DIR=${UPLOADS_DIR:-/app/uploads}
+    volumes:
+      - nalanda_gateway_json_db:/app/persistent-db
+      - nalanda_gateway_uploads:/app/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -91,3 +96,5 @@ services:
 volumes:
   nalanda_postgres_data:
   nalanda_redis_data:
+  nalanda_gateway_json_db:
+  nalanda_gateway_uploads:

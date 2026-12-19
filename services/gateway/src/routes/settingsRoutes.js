@@ -1,6 +1,6 @@
 import express from 'express';
 import { prisma, formatLegacyId } from '../db/prisma.js';
-import { protect } from '../middleware/authMiddleware.js';
+import { protect, authorize } from '../middleware/authMiddleware.js';
 import cache from '../lib/cache.js';
 
 const router = express.Router();
@@ -28,7 +28,7 @@ router.get('/', protect, async (req, res) => {
   }
 });
 
-router.put('/', protect, async (req, res) => {
+router.put('/', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const first = await prisma.schoolSettings.findFirst();
     let result;

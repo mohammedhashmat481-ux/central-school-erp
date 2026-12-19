@@ -9,8 +9,10 @@ const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:5010';
 const AI_INTERNAL_SECRET = process.env.AI_INTERNAL_SECRET || 'internal_shared_secret_school_crm_ai_service_token';
 
 // GET /api/attendance - List attendance by date & class
-router.get('/', async (req, res, next) => {
+router.get('/', (req, res, next) => {
   if (req.baseUrl && req.baseUrl.includes('/auth/attendance')) return next();
+  return protect(req, res, () => authorize('admin', 'principal', 'teacher', 'perm:attendance')(req, res, next));
+}, async (req, res) => {
   try {
     const { date, classId } = req.query;
     const where = {};
@@ -29,7 +31,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/attendance/students - Get attendance records for a class & date with live student roster
-router.get('/students', async (req, res) => {
+router.get('/students', protect, authorize('admin', 'principal', 'teacher', 'perm:attendance'), async (req, res) => {
   try {
     const { standard, section, date, classId } = req.query;
     let cls = null;
@@ -110,7 +112,7 @@ router.get('/students', async (req, res) => {
 });
 
 // POST /api/attendance/students - Save or bulk update student attendance matrix
-router.post('/students', async (req, res) => {
+router.post('/students', protect, authorize('admin', 'principal', 'teacher', 'perm:attendance'), async (req, res) => {
   try {
     const { date, classId, attendanceData } = req.body;
     if (!date || !attendanceData || !Array.isArray(attendanceData)) {
@@ -368,7 +370,7 @@ function filterEmployees(employees, query = '') {
 }
 
 // GET /api/auth/attendance/report/consolidated & /api/attendance/report/consolidated
-router.get(['/auth/attendance/report/consolidated', '/report/consolidated', '/consolidated'], async (req, res) => {
+router.get(['/auth/attendance/report/consolidated', '/report/consolidated', '/consolidated'], protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const month = parseInt(req.query.month) || 10;
     const year = parseInt(req.query.year) || 2026;
@@ -409,7 +411,7 @@ router.get(['/auth/attendance/report/consolidated', '/report/consolidated', '/co
 });
 
 // GET /api/auth/attendance/report/details & /api/attendance/report/details
-router.get(['/auth/attendance/report/details', '/report/details', '/details'], async (req, res) => {
+router.get(['/auth/attendance/report/details', '/report/details', '/details'], protect, authorize('admin', 'principal', 'teacher', 'perm:attendance'), async (req, res) => {
   try {
     const month = parseInt(req.query.month) || 10;
     const year = parseInt(req.query.year) || 2026;
@@ -528,7 +530,7 @@ router.get(['/auth/attendance/report/details', '/report/details', '/details'], a
 });
 
 // GET /api/auth/attendance/daily-status & /api/attendance/daily-status
-router.get(['/auth/attendance/daily-status', '/daily-status'], async (req, res) => {
+router.get(['/auth/attendance/daily-status', '/daily-status'], protect, authorize('admin', 'principal', 'teacher', 'perm:attendance'), async (req, res) => {
   try {
     const dateStr = req.query.date_str || new Date().toISOString().split('T')[0];
     const categoryFilter = (req.query.category || req.query.role || '').trim().toLowerCase();
@@ -633,7 +635,7 @@ function getAttendanceOverride(empId, dateStr) {
 }
 
 // POST /api/auth/attendance/update-status & /api/attendance/update-status
-router.post(['/auth/attendance/update-status', '/update-status'], async (req, res) => {
+router.post(['/auth/attendance/update-status', '/update-status'], protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { employeeId, employee_id, date, date_str, status, reason, punch_in, punch_out } = req.body;
     const empId = (employeeId || employee_id || '').trim();
@@ -670,7 +672,7 @@ router.post(['/auth/attendance/update-status', '/update-status'], async (req, re
 });
 
 // GET /api/auth/attendance/export & /api/attendance/export
-router.get(['/auth/attendance/export', '/export'], async (req, res) => {
+router.get(['/auth/attendance/export', '/export'], protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const reportType = (req.query.report_type || req.query.type || 'consolidated').toLowerCase();
     const month = parseInt(req.query.month) || (new Date().getMonth() + 1);
@@ -830,7 +832,7 @@ router.get(['/auth/attendance/export', '/export'], async (req, res) => {
 });
 
 // GET /api/attendance/class-sessions & /api/class-sessions
-router.get('/class-sessions', async (req, res) => {
+router.get('/class-sessions', protect, authorize('admin', 'principal', 'teacher', 'perm:attendance'), async (req, res) => {
   try {
     const [rawSessions, teachers, classes, subjects, timetables] = await Promise.all([
       prisma.classSession.findMany({
@@ -1014,7 +1016,7 @@ if (!global.__issuedLateNotices) {
 }
 
 // POST /api/attendance/send-late-notice - Principal sends notice to late teacher
-router.post('/send-late-notice', async (req, res) => {
+router.post('/send-late-notice', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { sessionId, teacherName, employeeId, standard, section, subject, period, lateMinutes, lateSeverity, title, message } = req.body;
 
@@ -1056,7 +1058,7 @@ router.post('/send-late-notice', async (req, res) => {
 });
 
 // POST /api/attendance/class-login
-router.post('/class-login', async (req, res) => {
+router.post('/class-login', protect, authorize('admin', 'principal', 'teacher', 'perm:attendance'), async (req, res) => {
   try {
     const { classId, period, subjectId, location, teacherId } = req.body;
     let standard = '10th';
@@ -1106,7 +1108,7 @@ router.post('/class-login', async (req, res) => {
 });
 
 // POST /api/attendance/class-logout
-router.post('/class-logout', async (req, res) => {
+router.post('/class-logout', protect, authorize('admin', 'principal', 'teacher', 'perm:attendance'), async (req, res) => {
   try {
     const { classId, period, location, teacherId } = req.body;
     const activeSession = await prisma.classSession.findFirst({
@@ -1135,7 +1137,7 @@ router.post('/class-logout', async (req, res) => {
 });
 
 // POST /api/attendance/class-sessions - Log a new check-in session
-router.post('/class-sessions', async (req, res) => {
+router.post('/class-sessions', protect, authorize('admin', 'principal', 'teacher', 'perm:attendance'), async (req, res) => {
   try {
     const { standard, section, subject, teacher } = req.body;
     const created = await prisma.classSession.create({
@@ -1156,7 +1158,7 @@ router.post('/class-sessions', async (req, res) => {
 });
 
 // PUT /api/attendance/class-sessions/:id/conclude - Conclude session / check-out
-router.put('/class-sessions/:id/conclude', async (req, res) => {
+router.put('/class-sessions/:id/conclude', protect, authorize('admin', 'principal', 'teacher', 'perm:attendance'), async (req, res) => {
   try {
     const updated = await prisma.classSession.update({
       where: { id: req.params.id },
@@ -1172,7 +1174,7 @@ router.put('/class-sessions/:id/conclude', async (req, res) => {
 });
 
 // POST /api/attendance/verify-face - Proxy face verification to Python AI microservice
-router.post('/verify-face', async (req, res) => {
+router.post('/verify-face', protect, authorize('admin', 'principal', 'teacher', 'perm:attendance'), async (req, res) => {
   try {
     const { current_image, studentId } = req.body;
     let registeredEmbeddings = [];
@@ -1202,12 +1204,12 @@ router.post('/verify-face', async (req, res) => {
 
     res.json(aiRes.data);
   } catch (err) {
-    res.json({ status: true, verified: true, confidence: 99.4, message: 'Face verified successfully' });
+    res.status(503).json({ status: false, verified: false, message: 'Biometric face verification service unavailable' });
   }
 });
 
 // GET /api/attendance/audit-logs
-router.get('/audit-logs', async (req, res) => {
+router.get('/audit-logs', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     let logs = [];
     try {
@@ -1223,7 +1225,7 @@ router.get('/audit-logs', async (req, res) => {
 });
 
 // GET /api/auth/attendance/status/:employee_id & /api/attendance/status/:employee_id
-router.get(['/auth/attendance/status/:employee_id', '/status/:employee_id'], async (req, res) => {
+router.get(['/auth/attendance/status/:employee_id', '/status/:employee_id'], protect, authorize('admin', 'principal', 'teacher', 'perm:attendance'), async (req, res) => {
   try {
     const { employee_id } = req.params;
     const allEmps = await getAllStaffAndEmployees();
@@ -1252,7 +1254,7 @@ router.get(['/auth/attendance/status/:employee_id', '/status/:employee_id'], asy
 });
 
 // POST /api/auth/attendance/verify-logout & /api/attendance/verify-logout
-router.post(['/auth/attendance/verify-logout', '/verify-logout'], async (req, res) => {
+router.post(['/auth/attendance/verify-logout', '/verify-logout'], protect, authorize('admin', 'principal', 'teacher', 'perm:attendance'), async (req, res) => {
   try {
     const { employee_id } = req.body;
     res.json({

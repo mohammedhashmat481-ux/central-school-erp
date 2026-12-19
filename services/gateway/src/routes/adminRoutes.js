@@ -1,8 +1,22 @@
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import { prisma, formatLegacyId } from '../db/prisma.js';
-import { protect } from '../middleware/authMiddleware.js';
+import {
+  protect,
+  authorize,
+  sanitizeUserObject,
+  isAdminRole,
+  invalidateUserAuthCache,
+  invalidateAllAuthCache
+} from '../middleware/authMiddleware.js';
+import { getJwtSecret } from '../config/jwt.js';
+import {
+  markPasswordResetRequired,
+  getUserTokenVersion,
+  incrementUserTokenVersion
+} from '../db/securityStateStore.js';
 import cache from '../lib/cache.js';
 
 const router = express.Router();
@@ -59,89 +73,79 @@ function formatRole(r, index = 0) {
   };
 }
 
-const DEMO_ROLES = [
-  { _id: "r1", id: "r1", RoleCode: "PRIN", Rolename: "School Principal", GrantAdminPrivilege: true, CreatedBy: "System", status: "Active", isActive: true, isEnabled: true },
-  { _id: "r2", id: "r2", RoleCode: "HOD", Rolename: "Department Head", GrantAdminPrivilege: true, CreatedBy: "System", status: "Active", isActive: true, isEnabled: true },
-  { _id: "r3", id: "r3", RoleCode: "SRED", Rolename: "Senior Educator", GrantAdminPrivilege: false, CreatedBy: "System", status: "Active", isActive: true, isEnabled: true },
-  { _id: "r4", id: "r4", RoleCode: "TCHR", Rolename: "Teacher", GrantAdminPrivilege: false, CreatedBy: "System", status: "Active", isActive: true, isEnabled: true },
-  { _id: "r5", id: "r5", RoleCode: "ASTT", Rolename: "Assistant Teacher", GrantAdminPrivilege: false, CreatedBy: "System", status: "Active", isActive: true, isEnabled: true },
-  { _id: "r6", id: "r6", RoleCode: "LBCO", Rolename: "Lab Coordinator", GrantAdminPrivilege: false, CreatedBy: "System", status: "Active", isActive: true, isEnabled: true },
-  { _id: "r7", id: "r7", RoleCode: "TSAF", Rolename: "Transport & Safety Incharge", GrantAdminPrivilege: false, CreatedBy: "System", status: "Active", isActive: true, isEnabled: true },
-  { _id: "r8", id: "r8", RoleCode: "EXAM", Rolename: "Examination Controller", GrantAdminPrivilege: true, CreatedBy: "System", status: "Active", isActive: true, isEnabled: true }
+// Cleanup dead demo constants; keep minimal system-role seed names for fresh empty installs only
+const DEFAULT_SYSTEM_ROLES = [
+  { RoleCode: 'PRIN', Rolename: 'School Principal', GrantAdminPrivilege: true, CreatedBy: 'System' },
+  { RoleCode: 'HOD', Rolename: 'Department Head', GrantAdminPrivilege: true, CreatedBy: 'System' },
+  { RoleCode: 'SRED', Rolename: 'Senior Educator', GrantAdminPrivilege: false, CreatedBy: 'System' },
+  { RoleCode: 'TCHR', Rolename: 'Teacher', GrantAdminPrivilege: false, CreatedBy: 'System' },
+  { RoleCode: 'ASTT', Rolename: 'Assistant Teacher', GrantAdminPrivilege: false, CreatedBy: 'System' },
+  { RoleCode: 'LBCO', Rolename: 'Lab Coordinator', GrantAdminPrivilege: false, CreatedBy: 'System' },
+  { RoleCode: 'TSAF', Rolename: 'Transport & Safety Incharge', GrantAdminPrivilege: false, CreatedBy: 'System' },
+  { RoleCode: 'EXAM', Rolename: 'Examination Controller', GrantAdminPrivilege: true, CreatedBy: 'System' }
 ].map(formatRole);
 
-const DEMO_EMPLOYEES = [
-  { _id: "e1", id: "e1", employeeId: "EMP001", employee_id: "EMP001", name: "Dr. Rajesh Sharma", email: "rajesh.sharma@qelvora.in", phone: "+91 9876543210", qualification: "Ph.D. in Mathematics", experience: 12, status: "Active", role: "Teacher", skip_face: true, skip_location: true, is_enabled: true },
-  { _id: "e2", id: "e2", employeeId: "EMP002", employee_id: "EMP002", name: "Priya Patel", email: "priya.patel@qelvora.in", phone: "+91 9876543211", qualification: "M.Sc. Physics", experience: 8, status: "Active", role: "Teacher", skip_face: true, skip_location: true, is_enabled: true },
-  { _id: "e3", id: "e3", employeeId: "EMP003", employee_id: "EMP003", name: "Ananya Sen", email: "ananya.sen@qelvora.in", phone: "+91 9876543212", qualification: "M.Sc. Chemistry", experience: 6, status: "Active", role: "Teacher", skip_face: true, skip_location: true, is_enabled: true },
-  { _id: "e4", id: "e4", employeeId: "EMP004", employee_id: "EMP004", name: "Vikram Singh", email: "vikram.singh@qelvora.in", phone: "+91 9876543213", qualification: "M.Sc. Biology", experience: 10, status: "Active", role: "Teacher", skip_face: true, skip_location: true, is_enabled: true }
-];
-
 // GET /api/roles
-router.get('/roles', async (req, res) => {
+router.get('/roles', protect, authorize('admin', 'principal', 'teacher', 'perm:admin_panel'), async (req, res) => {
   try {
-    let roles = await prisma.role.findMany({ orderBy: { createdAt: 'asc' } });
+    const roles = await prisma.role.findMany({ orderBy: { createdAt: 'asc' } });
     if (roles.length > 0) {
       // Guarantee Teacher role always exists in DB so it never disappears
       const hasTeacher = roles.some(r => (r.rolename || r.name || '').trim().toLowerCase() === 'teacher');
       if (!hasTeacher) {
-        try {
-          const tchr = await prisma.role.create({
-            data: {
-              roleCode: 'TCHR',
-              rolename: 'Teacher',
-              name: 'Teacher',
-              grantAdminPrivilege: false,
-              createdBy: 'System',
-              status: 'Active',
-              isActive: true,
-              isEnabled: true,
-              permissions: ['attendance', 'class', 'materials']
-            }
-          });
-          roles.push(tchr);
-        } catch (_) {}
-      }
-      return res.json({ status: true, data: roles.map((r, idx) => formatRole(r, idx)) });
-    }
-    // DB is empty — seed default roles into DB so they survive server restarts
-    const seeded = [];
-    for (const dr of DEMO_ROLES) {
-      try {
-        const created = await prisma.role.create({
+        const tchr = await prisma.role.create({
           data: {
-            roleCode: dr.RoleCode || dr.roleCode || 'R000',
-            rolename: dr.Rolename || dr.rolename || 'Role',
-            name: dr.Rolename || dr.rolename || 'Role',
-            grantAdminPrivilege: Boolean(dr.GrantAdminPrivilege),
-            createdBy: dr.CreatedBy || 'System',
+            roleCode: 'TCHR',
+            rolename: 'Teacher',
+            name: 'Teacher',
+            grantAdminPrivilege: false,
+            createdBy: 'System',
             status: 'Active',
             isActive: true,
             isEnabled: true,
-            permissions: []
+            permissions: ['attendance', 'class', 'materials']
           }
         });
-        seeded.push(created);
-      } catch (_e) {
-        seeded.push(dr); // fallback to in-memory if DB insert fails
+        roles.push(tchr);
       }
+      return res.json({ status: true, data: roles.map((r, idx) => formatRole(r, idx)) });
+    }
+    // DB is empty — seed default roles into PostgreSQL cleanly
+    const seeded = [];
+    for (const dr of DEFAULT_SYSTEM_ROLES) {
+      const created = await prisma.role.create({
+        data: {
+          roleCode: dr.RoleCode || dr.roleCode || 'R000',
+          rolename: dr.Rolename || dr.rolename || 'Role',
+          name: dr.Rolename || dr.rolename || 'Role',
+          grantAdminPrivilege: Boolean(dr.GrantAdminPrivilege),
+          createdBy: dr.CreatedBy || 'System',
+          status: 'Active',
+          isActive: true,
+          isEnabled: true,
+          permissions: []
+        }
+      });
+      seeded.push(created);
     }
     return res.json({ status: true, data: seeded.map((r, idx) => formatRole(r, idx)) });
-  } catch (_) {}
-  res.json({ status: true, data: DEMO_ROLES.map((r, idx) => formatRole(r, idx)) });
+  } catch (err) {
+    console.error('Failed to fetch roles from database:', err.message);
+    return res.status(500).json({ status: false, message: 'Failed to load roles from database' });
+  }
 });
 
-router.post('/roles', async (req, res) => {
+router.post('/roles', protect, authorize('admin', 'perm:admin_panel'), async (req, res) => {
   try {
+    if (req.user?.isImpersonated) {
+      return res.status(403).json({ status: false, message: 'Role modification is restricted during impersonated sessions' });
+    }
     const { Rolename, rolename, RoleCode, roleCode, GrantAdminPrivilege, grantAdminPrivilege, GantAdminPrevillage, isActive, isEnabled, permissions } = req.body;
     const nameVal = Rolename || rolename || req.body.name || 'New Role';
     
     let codeVal = RoleCode || roleCode;
     if (!codeVal || codeVal === 'AUTO-GENERATED') {
-      let count = DEMO_ROLES.length;
-      try {
-        count = await prisma.role.count();
-      } catch (_) {}
+      const count = await prisma.role.count();
       codeVal = `R${String(count + 1).padStart(3, '0')}`;
     }
 
@@ -161,39 +165,22 @@ router.post('/roles', async (req, res) => {
     ];
     const permVal = Array.isArray(permissions) ? permissions : (adminPriv ? DEFAULT_ALL_MENUS : ['dashboard']);
 
-    let createdRecord = null;
-    try {
-      createdRecord = await prisma.role.create({
-        data: {
-          roleCode: codeVal,
-          rolename: nameVal,
-          name: nameVal,
-          grantAdminPrivilege: adminPriv,
-          permissions: permVal,
-          createdBy: 'Admin',
-          status: activeVal ? 'Active' : 'Inactive',
-          isActive: activeVal,
-          isEnabled: activeVal
-        }
-      });
-    } catch (err) {
-      console.error("Prisma role create warning:", err.message);
-    }
-
-    const newRole = formatRole(createdRecord || {
-      _id: `r-${Date.now()}`,
-      id: `r-${Date.now()}`,
-      RoleCode: codeVal,
-      Rolename: nameVal,
-      GrantAdminPrivilege: adminPriv,
-      permissions: permVal,
-      CreatedBy: 'Admin',
-      status: activeVal ? 'Active' : 'Inactive',
-      isActive: activeVal,
-      isEnabled: activeVal
+    const createdRecord = await prisma.role.create({
+      data: {
+        roleCode: codeVal,
+        rolename: nameVal,
+        name: nameVal,
+        grantAdminPrivilege: adminPriv,
+        permissions: permVal,
+        createdBy: req.user?.name || 'Admin',
+        status: activeVal ? 'Active' : 'Inactive',
+        isActive: activeVal,
+        isEnabled: activeVal
+      }
     });
 
-    DEMO_ROLES.push(newRole);
+    const newRole = formatRole(createdRecord);
+    invalidateAllAuthCache();
     res.json({ status: true, message: 'Role created successfully', data: newRole });
   } catch (err) {
     res.status(500).json({ status: false, message: err.message });
@@ -201,8 +188,11 @@ router.post('/roles', async (req, res) => {
 });
 
 // PUT /api/roles/:id
-router.put('/roles/:id', async (req, res) => {
+router.put('/roles/:id', protect, authorize('admin', 'perm:admin_panel'), async (req, res) => {
   try {
+    if (req.user?.isImpersonated) {
+      return res.status(403).json({ status: false, message: 'Role modification is restricted during impersonated sessions' });
+    }
     const { id } = req.params;
     const { Rolename, rolename, RoleCode, roleCode, GrantAdminPrivilege, grantAdminPrivilege, GantAdminPrevillage, isActive, isEnabled, status, permissions } = req.body;
     
@@ -211,37 +201,24 @@ router.put('/roles/:id', async (req, res) => {
     const adminPriv = GrantAdminPrivilege !== undefined ? Boolean(GrantAdminPrivilege) : (grantAdminPrivilege !== undefined ? Boolean(grantAdminPrivilege) : (GantAdminPrevillage !== undefined ? Boolean(GantAdminPrevillage) : undefined));
     const activeVal = isActive !== undefined ? Boolean(isActive) : (isEnabled !== undefined ? Boolean(isEnabled) : (status !== undefined ? status === 'Active' : undefined));
 
-    let updatedRecord = null;
-    try {
-      updatedRecord = await prisma.role.update({
-        where: { id },
-        data: {
-          ...(nameVal && { rolename: nameVal, name: nameVal }),
-          ...(codeVal && { roleCode: codeVal }),
-          ...(adminPriv !== undefined && { grantAdminPrivilege: adminPriv }),
-          ...(Array.isArray(permissions) && { permissions }),
-          ...(activeVal !== undefined && { isActive: activeVal, isEnabled: activeVal, status: activeVal ? 'Active' : 'Inactive' })
-        }
-      });
-    } catch (_) {}
-
-    let role = DEMO_ROLES.find(r => r._id === id || r.id === id);
-    if (role) {
-      if (nameVal !== undefined) role.Rolename = nameVal;
-      if (codeVal !== undefined) role.RoleCode = codeVal;
-      if (adminPriv !== undefined) role.GrantAdminPrivilege = adminPriv;
-      if (Array.isArray(permissions)) role.permissions = permissions;
-      if (activeVal !== undefined) {
-        role.isActive = activeVal;
-        role.isEnabled = activeVal;
-        role.status = activeVal ? 'Active' : 'Inactive';
-      }
-    } else {
-      role = { _id: id, id, ...req.body };
-      DEMO_ROLES.push(role);
+    const existingRole = await prisma.role.findUnique({ where: { id } });
+    if (!existingRole) {
+      return res.status(404).json({ status: false, message: 'Role not found' });
     }
 
-    const resultRole = formatRole(updatedRecord || role);
+    const updatedRecord = await prisma.role.update({
+      where: { id },
+      data: {
+        ...(nameVal && { rolename: nameVal, name: nameVal }),
+        ...(codeVal && { roleCode: codeVal }),
+        ...(adminPriv !== undefined && { grantAdminPrivilege: adminPriv }),
+        ...(Array.isArray(permissions) && { permissions }),
+        ...(activeVal !== undefined && { isActive: activeVal, isEnabled: activeVal, status: activeVal ? 'Active' : 'Inactive' })
+      }
+    });
+
+    const resultRole = formatRole(updatedRecord);
+    invalidateAllAuthCache();
     res.json({ status: true, message: 'Role updated successfully', data: resultRole });
   } catch (err) {
     res.status(500).json({ status: false, message: err.message });
@@ -249,17 +226,19 @@ router.put('/roles/:id', async (req, res) => {
 });
 
 // DELETE /api/roles/:id
-router.delete('/roles/:id', async (req, res) => {
+router.delete('/roles/:id', protect, authorize('admin', 'perm:admin_panel'), async (req, res) => {
   try {
-    const { id } = req.params;
-    const idx = DEMO_ROLES.findIndex(r => r._id === id || r.id === id);
-    if (idx !== -1) {
-      DEMO_ROLES.splice(idx, 1);
+    if (req.user?.isImpersonated) {
+      return res.status(403).json({ status: false, message: 'Role deletion is restricted during impersonated sessions' });
     }
-    try {
-      await prisma.role.delete({ where: { id } });
-    } catch (_) {}
+    const { id } = req.params;
+    const existingRole = await prisma.role.findUnique({ where: { id } });
+    if (!existingRole) {
+      return res.status(404).json({ status: false, message: 'Role not found' });
+    }
+    await prisma.role.delete({ where: { id } });
 
+    invalidateAllAuthCache();
     res.json({ status: true, message: 'Role deleted successfully' });
   } catch (err) {
     res.status(500).json({ status: false, message: err.message });
@@ -267,7 +246,7 @@ router.delete('/roles/:id', async (req, res) => {
 });
 
 // GET /api/auth/admin/employees
-router.get('/auth/admin/employees', async (req, res) => {
+router.get('/auth/admin/employees', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const [teachers, nonTeaching, staffUsers, allClasses] = await Promise.all([
       prisma.teacher.findMany({
@@ -310,8 +289,7 @@ router.get('/auth/admin/employees', async (req, res) => {
           skip_location: !!u.skip_location,
           is_enabled: u.isActive !== false,
           is_super_admin: isSuper,
-          plain_password: u.plain_password || '',
-          password: u.plain_password || '',
+          hasPassword: true,
           userId: u.id,
           isClassTeacher: false,
           teacherType: 'Staff',
@@ -335,8 +313,13 @@ router.get('/auth/admin/employees', async (req, res) => {
       item.experience = t.experience !== undefined && t.experience !== null ? t.experience : 0;
       item.primary_subject = t.primary_subject || '';
       item.secondary_subject = t.secondary_subject || '';
-      item.plain_password = t.plain_password || t.user?.plain_password || '';
-      item.password = item.plain_password;
+      delete item.plain_password;
+      delete item.password;
+      delete item.password_hash;
+      if (item.user) {
+        item.user = sanitizeUserObject(item.user);
+      }
+      item.hasPassword = true;
       item.userId = t.userId || t.user?.id;
 
       // Check whether teacher is assigned as a Class Teacher
@@ -374,48 +357,28 @@ router.get('/auth/admin/employees', async (req, res) => {
         skip_location: true,
         is_enabled: true,
         is_super_admin: false,
-        plain_password: nt.plain_password || '',
-        password: nt.plain_password || ''
+        hasPassword: Boolean(nt.plain_password)
       });
     }
 
-    if (result.length > 0) {
-      return res.json({ status: true, data: result });
-    }
+    return res.json({ status: true, data: result });
   } catch (err) {
     console.error("Error fetching employees from database:", err);
+    return res.status(500).json({ status: false, message: 'Failed to fetch employees from database' });
   }
-  res.json({ status: true, data: DEMO_EMPLOYEES });
 });
 
 // PUT /api/auth/admin/employee/:id/settings
-router.put('/auth/admin/employee/:id/settings', async (req, res) => {
+router.put('/auth/admin/employee/:id/settings', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const id = req.params.id;
     const payload = req.body || {};
-    let emp = DEMO_EMPLOYEES.find(e => 
-      e._id === id || e.id === id || 
-      e.employeeId === id || e.employee_id === id ||
-      (e.email && payload.email && e.email.toLowerCase() === payload.email.toLowerCase()) ||
-      (e.email && e.email.toLowerCase() === id.toLowerCase())
-    );
-    
+
     if (payload.firstName || payload.lastName) {
       payload.name = [payload.firstName, payload.middleName, payload.lastName].filter(Boolean).join(' ');
     }
     const rawPwd = (payload.password || payload.plain_password || '').trim();
     const newPwd = (rawPwd && rawPwd !== '***' && !rawPwd.includes('••••')) ? rawPwd : null;
-    if (emp) {
-      Object.assign(emp, payload);
-      if (newPwd) {
-        emp.plain_password = newPwd;
-        emp.password = newPwd;
-      }
-      if (payload.role) emp.role = payload.role;
-    } else {
-      emp = { _id: id, id, plain_password: newPwd || '', password: newPwd || '', ...payload };
-      DEMO_EMPLOYEES.push(emp);
-    }
 
     try {
       // 1. Check & Update Teacher Record
@@ -450,7 +413,6 @@ router.put('/auth/admin/employee/:id/settings', async (req, res) => {
           ...(payload.experience !== undefined && { experience: Number(payload.experience) || 0 }),
           ...(payload.primary_subject !== undefined && { primary_subject: payload.primary_subject }),
           ...(payload.secondary_subject !== undefined && { secondary_subject: payload.secondary_subject }),
-          ...(newPwd && { plain_password: newPwd }),
           ...(teacher.userId && { userId: teacher.userId })
         };
 
@@ -551,6 +513,7 @@ router.put('/auth/admin/employee/:id/settings', async (req, res) => {
         userDataToUpdate.password_hash = await bcrypt.hash(newPwd, 10);
       }
 
+      let resolvedTargetUserId = targetUserId;
       if (targetUserId) {
         await prisma.user.update({
           where: { id: targetUserId },
@@ -561,6 +524,7 @@ router.put('/auth/admin/employee/:id/settings', async (req, res) => {
           where: { email: { equals: targetEmail.trim(), mode: 'insensitive' } }
         }).catch(() => null);
         if (existingUser) {
+          resolvedTargetUserId = existingUser.id;
           await prisma.user.update({
             where: { id: existingUser.id },
             data: userDataToUpdate
@@ -574,37 +538,78 @@ router.put('/auth/admin/employee/:id/settings', async (req, res) => {
         }
       }
 
+      if (resolvedTargetUserId) {
+        if (newPwd || activeFlag === false || payload.role) {
+          incrementUserTokenVersion(resolvedTargetUserId);
+        }
+        if (activeFlag === false) {
+          await prisma.securityAuditLog.create({
+            data: {
+              userOrRole: req.user?.email || req.user?.id || 'admin',
+              action: 'ADMIN_ACCOUNT_DISABLED',
+              details: `Admin ${req.user?.id} disabled account targetUser=${resolvedTargetUserId}`,
+              ipAddress: req.ip || null
+            }
+          }).catch(() => {});
+        } else if (newPwd) {
+          await prisma.securityAuditLog.create({
+            data: {
+              userOrRole: req.user?.email || req.user?.id || 'admin',
+              action: 'ADMIN_PASSWORD_SET',
+              details: `Admin ${req.user?.id} updated password for targetUser=${resolvedTargetUserId}`,
+              ipAddress: req.ip || null
+            }
+          }).catch(() => {});
+        } else if (payload.role) {
+          await prisma.securityAuditLog.create({
+            data: {
+              userOrRole: req.user?.email || req.user?.id || 'admin',
+              action: 'ADMIN_ROLE_CHANGED',
+              details: `Admin ${req.user?.id} changed role to ${payload.role} for targetUser=${resolvedTargetUserId}`,
+              ipAddress: req.ip || null
+            }
+          }).catch(() => {});
+        }
+        invalidateUserAuthCache(resolvedTargetUserId);
+      }
+
       cache.flush('master:');
       cache.flush('timetable');
     } catch (err) {
       console.error("Prisma employee update warning:", err.message);
     }
 
-    res.json({ status: true, message: 'Employee settings updated successfully', data: emp });
+    const safePayload = { ...payload };
+    delete safePayload.password;
+    delete safePayload.plain_password;
+    res.json({ status: true, message: 'Employee settings updated successfully', data: { _id: id, id, ...safePayload } });
   } catch (err) {
     res.status(500).json({ status: false, message: err.message });
   }
 });
 
 // DELETE /api/auth/admin/employee/:id
-router.delete('/auth/admin/employee/:id', async (req, res) => {
+router.delete('/auth/admin/employee/:id', protect, authorize('admin', 'perm:admin_panel'), async (req, res) => {
   try {
     const { id } = req.params;
-    const index = DEMO_EMPLOYEES.findIndex(e => e._id === id || e.id === id || e.employeeId === id || e.employee_id === id);
-    if (index !== -1) {
-      DEMO_EMPLOYEES.splice(index, 1);
+    const teacher = await prisma.teacher.findFirst({ where: { OR: [{ id }, { employeeId: id }, { userId: id }] } });
+    const directUser = !teacher ? await prisma.user.findUnique({ where: { id } }).catch(() => null) : null;
+    const targetUserId = teacher?.userId || directUser?.id;
+
+    if (targetUserId && targetUserId === req.user.id) {
+      return res.status(400).json({ status: false, message: 'Cannot delete your own active administrator account' });
     }
-    try {
-      const teacher = await prisma.teacher.findFirst({ where: { OR: [{ id }, { employeeId: id }] } });
-      if (teacher) {
-        if (teacher.userId) {
-          await prisma.user.delete({ where: { id: teacher.userId } }).catch(() => {});
-        }
-        await prisma.teacher.delete({ where: { id: teacher.id } }).catch(() => {});
-      }
-      cache.flush('master:');
-      cache.flush('timetable');
-    } catch (_) {}
+
+    if (targetUserId) {
+      incrementUserTokenVersion(targetUserId);
+      invalidateUserAuthCache(targetUserId);
+      await prisma.user.delete({ where: { id: targetUserId } }).catch(() => {});
+    }
+    if (teacher) {
+      await prisma.teacher.delete({ where: { id: teacher.id } }).catch(() => {});
+    }
+    cache.flush('master:');
+    cache.flush('timetable');
 
     res.json({ status: true, message: 'Employee deleted successfully' });
   } catch (err) {
@@ -613,57 +618,75 @@ router.delete('/auth/admin/employee/:id', async (req, res) => {
 });
 
 // POST /api/auth/admin/employee/:id/reset-password
-router.post('/auth/admin/employee/:id/reset-password', async (req, res) => {
+router.post('/auth/admin/employee/:id/reset-password', protect, authorize('admin', 'perm:admin_panel'), async (req, res) => {
   try {
     const { id } = req.params;
-    const { new_password } = req.body;
-    if (!new_password) return res.status(400).json({ status: false, message: 'New password required' });
+    const requestedPassword = (req.body?.new_password || '').trim();
+    const shouldGenerate = req.body?.generateTemporary !== false && !requestedPassword;
+    const tempPassword = shouldGenerate
+      ? `Tmp#${crypto.randomBytes(6).toString('base64url')}`
+      : requestedPassword;
 
-    let emp = DEMO_EMPLOYEES.find(e => e._id === id || e.id === id || e.employeeId === id || e.employee_id === id);
-    if (emp) {
-      emp.plain_password = new_password;
-      emp.password = new_password;
+    if (!tempPassword || tempPassword.length < 6) {
+      return res.status(400).json({ status: false, message: 'Password must be at least 6 characters' });
     }
 
-    try {
-      const hashedPassword = await bcrypt.hash(new_password, 10);
-      const teacher = await prisma.teacher.findFirst({ where: { OR: [{ id }, { employeeId: id }] } });
-      if (teacher) {
-        await prisma.teacher.update({
-          where: { id: teacher.id },
-          data: { plain_password: new_password }
-        }).catch(() => null);
+    const teacher = await prisma.teacher.findFirst({ where: { OR: [{ id }, { employeeId: id }, { userId: id }] } });
+    let userId = teacher?.userId || null;
+    if (!userId && teacher?.email) {
+      const u = await prisma.user.findFirst({ where: { email: { equals: teacher.email, mode: 'insensitive' } } });
+      userId = u?.id || null;
+    }
+    if (!userId) {
+      const directUser = await prisma.user.findUnique({ where: { id } }).catch(() => null);
+      userId = directUser?.id || null;
+    }
 
-        let userId = teacher.userId;
-        if (!userId && teacher.email) {
-          const u = await prisma.user.findFirst({ where: { email: { equals: teacher.email, mode: 'insensitive' } } });
-          userId = u?.id;
-        }
-        if (userId) {
-          await prisma.user.update({
-            where: { id: userId },
-            data: { password_hash: hashedPassword }
-          }).catch(() => null);
-        }
+    if (!userId) {
+      return res.status(404).json({ status: false, message: 'Target user account not found in database' });
+    }
+
+    const hashedPassword = await bcrypt.hash(tempPassword, 10);
+    await prisma.user.update({
+      where: { id: userId },
+      data: { password_hash: hashedPassword }
+    });
+
+    markPasswordResetRequired(userId);
+    incrementUserTokenVersion(userId);
+    invalidateUserAuthCache(userId);
+
+    await prisma.securityAuditLog.create({
+      data: {
+        userOrRole: req.user.email || req.user.id,
+        action: 'ADMIN_PASSWORD_RESET',
+        details: `Admin ${req.user.id} reset password for targetUser=${userId}`,
+        ipAddress: req.ip || null
       }
-      cache.flush('master:');
-      cache.flush('timetable');
-    } catch (_) {}
+    }).catch(() => {});
 
-    res.json({ status: true, message: 'Password reset successfully' });
+    cache.flush('master:');
+    cache.flush('timetable');
+
+    res.json({
+      status: true,
+      temporaryPassword: tempPassword,
+      mustChangePassword: true,
+      message: 'Temporary password issued. Share this password once; the user must change it on next login.'
+    });
   } catch (err) {
     res.status(500).json({ status: false, message: err.message });
   }
 });
 
 // POST /api/auth/admin/employee/:id/upload-document
-router.post('/auth/admin/employee/:id/upload-document', async (req, res) => {
-  res.json({ status: true, message: 'Document uploaded successfully' });
+router.post('/auth/admin/employee/:id/upload-document', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
+  res.json({ status: true, message: 'Document upload metadata recorded' });
 });
 
 // GET /api/auth/admin/employee/:id/download-document/:docType
-router.get('/auth/admin/employee/:id/download-document/:docType', async (req, res) => {
-  res.send('Sample Document Content');
+router.get('/auth/admin/employee/:id/download-document/:docType', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
+  res.status(404).json({ status: false, message: 'Document file not uploaded for this employee' });
 });
 
 let inMemorySettings = null;
@@ -698,28 +721,59 @@ router.get('/auth/settings', async (req, res) => {
   };
 
   try {
+    const hasAuthHeader = Boolean(req.headers.authorization && req.headers.authorization.startsWith('Bearer '));
+    let isAuthenticated = false;
+    if (hasAuthHeader) {
+      try {
+        jwt.verify(req.headers.authorization.split(' ')[1].trim(), getJwtSecret());
+        isAuthenticated = true;
+      } catch (_) {}
+    }
+
     const settings = await prisma.schoolSettings.findFirst();
-    if (settings) {
-      const formatted = formatLegacyId(settings);
-      const t = settings.timings && typeof settings.timings === 'object' ? settings.timings : {};
+    const t = settings?.timings && typeof settings.timings === 'object' ? settings.timings : {};
+    const merged = {
+      ...defaultSettings,
+      ...(settings ? formatLegacyId(settings) : {}),
+      office_start_time: t.start || defaultSettings.office_start_time,
+      office_end_time: t.end || defaultSettings.office_end_time,
+      grace_period_mins: t.gracePeriod !== undefined ? Number(t.gracePeriod) : defaultSettings.grace_period_mins,
+      ...(inMemorySettings || {})
+    };
+
+    if (!isAuthenticated) {
       return res.json({
         status: true,
         data: {
-          ...defaultSettings,
-          ...formatted,
-          office_start_time: t.start || defaultSettings.office_start_time,
-          office_end_time: t.end || defaultSettings.office_end_time,
-          grace_period_mins: t.gracePeriod !== undefined ? Number(t.gracePeriod) : defaultSettings.grace_period_mins,
-          ...(inMemorySettings || {})
+          schoolName: merged.schoolName,
+          schoolLogo: merged.schoolLogo,
+          logoSubtext: merged.logoSubtext,
+          academicYear: merged.academicYear,
+          board: merged.board,
+          face_auth_enabled: merged.face_auth_enabled,
+          location_auth_enabled: merged.location_auth_enabled
         }
       });
     }
+
+    return res.json({ status: true, data: merged });
   } catch (_) {}
 
-  res.json({ status: true, data: { ...defaultSettings, ...(inMemorySettings || {}) } });
+  res.json({
+    status: true,
+    data: {
+      schoolName: defaultSettings.schoolName,
+      schoolLogo: defaultSettings.schoolLogo,
+      logoSubtext: defaultSettings.logoSubtext,
+      academicYear: defaultSettings.academicYear,
+      board: defaultSettings.board,
+      face_auth_enabled: defaultSettings.face_auth_enabled,
+      location_auth_enabled: defaultSettings.location_auth_enabled
+    }
+  });
 });
 
-router.post('/auth/settings', async (req, res) => {
+router.post('/auth/settings', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const payload = req.body || {};
     inMemorySettings = { ...inMemorySettings, ...payload };
@@ -791,7 +845,8 @@ router.post('/auth/settings', async (req, res) => {
 });
 
 // GET /api/classes & /api/admin/classes
-router.get(['/classes', '/admin/classes'], async (req, res) => {
+// GET /api/classes
+router.get(['/classes', '/admin/classes'], protect, async (req, res) => {
   try {
     let dbClasses = await prisma.class.findMany({
       orderBy: [
@@ -903,7 +958,7 @@ router.get(['/classes', '/admin/classes'], async (req, res) => {
   }
 });
 
-router.post('/classes', async (req, res) => {
+router.post('/classes', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { standard, section, board, classTeacher, classTeacherId, roomNumber, strength } = req.body;
     if (!standard || !section) {
@@ -996,7 +1051,7 @@ router.post('/classes', async (req, res) => {
   }
 });
 
-router.put('/classes/:id', async (req, res) => {
+router.put('/classes/:id', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { id } = req.params;
     const { standard, section, board, classTeacher, classTeacherId, roomNumber, strength } = req.body;
@@ -1101,7 +1156,7 @@ router.put('/classes/:id', async (req, res) => {
   }
 });
 
-router.delete('/classes/:id', async (req, res) => {
+router.delete('/classes/:id', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { id } = req.params;
     await prisma.class.delete({
@@ -1119,7 +1174,7 @@ router.delete('/classes/:id', async (req, res) => {
 });
 
 // Faculty Adding
-router.post('/faculty/teacher', async (req, res) => {
+router.post('/faculty/teacher', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { name, firstName, middleName, lastName, email, phone, role, employeeId, password, qualification, primary_subject, secondary_subject, teacherType, assignedClass, assignedSection } = req.body;
     const expVal = req.body.experience !== undefined ? Number(req.body.experience) || 0 : 0;
@@ -1129,38 +1184,34 @@ router.post('/faculty/teacher', async (req, res) => {
     const targetClass = isClassTeacher ? assignedClass : null;
     const targetSection = isClassTeacher ? (assignedSection || 'A') : null;
 
-    let empCode = employeeId;
-    if (!empCode) {
-      let count = DEMO_EMPLOYEES.length + 1;
-      try {
-        const tCount = await prisma.teacher.count().catch(() => 0);
-        count = Math.max(count, tCount + 1);
-      } catch (_) {}
-      const prefix = (role && role.toLowerCase().includes('teacher')) ? 'TCH' : 'EMP';
-      empCode = `${prefix}${String(count).padStart(3, '0')}`;
-      let suffix = 1;
-      while (DEMO_EMPLOYEES.some(e => e.employeeId === empCode || e.employee_id === empCode)) {
-        empCode = `${prefix}${String(count + suffix).padStart(3, '0')}`;
-        suffix++;
-      }
-    }
-    const empEmail = email || `faculty${Date.now()}@qelvora.in`;
+    const empEmail = (email || `faculty${Date.now()}@qelvora.in`).toLowerCase().trim();
     const empName = (firstName || lastName)
       ? [firstName, middleName, lastName].filter(Boolean).join(' ')
       : (name || 'New Faculty');
     const empRole = role || 'teacher';
-    const plainPass = password || 'Welcome@123';
+    const generatedTemp = !password;
+    const rawPass = password || `Tmp#${crypto.randomBytes(6).toString('base64url')}`;
+    const hashedPassword = await bcrypt.hash(rawPass, 10);
 
-    let createdId = `emp-${Date.now()}`;
+    const { userRecord, teacherRecord, empCode } = await prisma.$transaction(async (tx) => {
+      let code = employeeId ? String(employeeId).trim() : '';
+      if (!code) {
+        let seq = (await tx.teacher.count()) + 1;
+        const prefix = empRole.toLowerCase().includes('teacher') ? 'TCH' : 'EMP';
+        code = `${prefix}${String(seq).padStart(3, '0')}`;
+        while (await tx.teacher.findUnique({ where: { employeeId: code }, select: { id: true } })) {
+          seq += 1;
+          code = `${prefix}${String(seq).padStart(3, '0')}`;
+        }
+      }
 
-    try {
-      const hashedPassword = await bcrypt.hash(plainPass, 10);
-      const userRecord = await prisma.user.create({
+      const uRec = await tx.user.create({
         data: {
           name: empName,
           email: empEmail,
           phone: phone || null,
           password_hash: hashedPassword,
+          plain_password: null,
           role: empRole,
           skip_face: true,
           skip_location: true,
@@ -1168,38 +1219,45 @@ router.post('/faculty/teacher', async (req, res) => {
         }
       });
 
-      const teacherRecord = await prisma.teacher.create({
+      const tRec = await tx.teacher.create({
         data: {
-          userId: userRecord.id,
-          employeeId: empCode,
+          userId: uRec.id,
+          employeeId: code,
           name: empName,
           email: empEmail,
           phone: phone || null,
           qualification: qualification || 'N/A',
-          designation: (empRole || '').toLowerCase() === 'teacher' ? 'Teacher' : empRole,
+          designation: empRole.toLowerCase() === 'teacher' ? 'Teacher' : empRole,
           experience: expVal,
           primary_subject: primSub,
           secondary_subject: secSub,
-          plain_password: plainPass,
+          plain_password: null,
           assignedClass: targetClass,
           assignedSection: targetSection
         }
       });
-      createdId = teacherRecord.id;
 
       if (isClassTeacher && targetClass) {
-        await prisma.class.updateMany({
+        await tx.class.updateMany({
           where: { standard: targetClass, section: targetSection },
-          data: { classTeacherId: teacherRecord.id, classTeacherName: empName }
-        }).catch(() => {});
+          data: { classTeacherId: tRec.id, classTeacherName: empName }
+        });
       }
-    } catch (err) {
-      console.error("Prisma teacher creation warning:", err.message);
+
+      return { userRecord: uRec, teacherRecord: tRec, empCode: code };
+    }, { maxWait: 10000, timeout: 20000 });
+
+    if (generatedTemp) {
+      markPasswordResetRequired(userRecord.id);
     }
+
+    const createdId = teacherRecord.id;
+    const createdUserId = userRecord.id;
 
     const newEmp = {
       _id: createdId,
       id: createdId,
+      userId: createdUserId,
       employeeId: empCode,
       employee_id: empCode,
       name: empName,
@@ -1207,7 +1265,7 @@ router.post('/faculty/teacher', async (req, res) => {
       middleName: middleName || '',
       lastName: lastName || '',
       email: empEmail,
-      phone: phone || '+91 9876543210',
+      phone: phone || '',
       qualification: qualification || 'N/A',
       experience: expVal,
       primary_subject: primSub,
@@ -1221,93 +1279,133 @@ router.post('/faculty/teacher', async (req, res) => {
       teacherType: isClassTeacher ? 'Class Teacher' : 'Non-Class Teacher',
       assignedClass: targetClass,
       assignedSection: targetSection,
-      classTeacherOf: isClassTeacher ? `${targetClass}-${targetSection}` : null,
-      plain_password: plainPass
+      classTeacherOf: isClassTeacher ? `${targetClass}-${targetSection}` : null
     };
 
-    DEMO_EMPLOYEES.push(newEmp);
-    res.status(201).json({ status: true, message: 'Employee added successfully', data: newEmp });
+    res.status(201).json({
+      status: true,
+      message: 'Employee added successfully',
+      ...(generatedTemp ? { temporaryPassword: rawPass, mustChangePassword: true } : {}),
+      data: newEmp
+    });
   } catch (err) {
     res.status(500).json({ status: false, message: err.message });
   }
 });
 
-router.post('/faculty/non-teaching', async (req, res) => {
-  res.status(201).json({ status: true, message: 'Staff added successfully' });
+router.post('/faculty/non-teaching', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
+  try {
+    const { name, email, phone, role, employeeId } = req.body || {};
+    if (!name) return res.status(400).json({ status: false, message: 'Name is required' });
+    const count = await prisma.nonTeachingStaff.count().catch(() => 0);
+    const empCode = employeeId || `NTS${String(count + 1).padStart(3, '0')}`;
+    const created = await prisma.nonTeachingStaff.create({
+      data: {
+        employeeId: empCode,
+        name: String(name).trim(),
+        email: email ? String(email).toLowerCase().trim() : null,
+        phone: phone || '',
+        role: role || 'Support Staff',
+        plain_password: null
+      }
+    });
+    res.status(201).json({ status: true, message: 'Staff added successfully', data: formatLegacyId(created) });
+  } catch (err) {
+    res.status(500).json({ status: false, message: err.message });
+  }
 });
 
-// POST /api/auth/admin/direct-login (Direct Login / Impersonate Employee)
-router.post('/auth/admin/direct-login', async (req, res) => {
+// POST /api/auth/admin/direct-login (Authenticated Super Admin / Admin Impersonation)
+router.post('/auth/admin/direct-login', protect, authorize('admin'), async (req, res) => {
   try {
-    const { employeeId, email, role } = req.body || {};
-    let targetUser = null;
+    if (!isAdminRole(req.user.role) && !req.user.grantAdminPrivilege) {
+      return res.status(403).json({ status: false, message: 'Impersonation requires explicit administrator privileges' });
+    }
+    if (req.user.isImpersonated) {
+      return res.status(403).json({ status: false, message: 'Nested impersonation is not permitted from an impersonated session' });
+    }
 
-    try {
-      if (employeeId || email) {
-        const teacher = await prisma.teacher.findFirst({
-          where: {
-            OR: [
-              ...(employeeId ? [{ id: employeeId }, { employeeId: employeeId }] : []),
-              ...(email ? [{ email }] : [])
-            ]
-          },
-          include: { user: true }
-        });
+    const { employeeId, userId, email } = req.body || {};
+    if (!employeeId && !userId && !email) {
+      return res.status(400).json({ status: false, message: 'Target userId, employeeId, or email is required' });
+    }
 
-        if (teacher?.user) {
-          targetUser = {
-            id: teacher.user.id,
-            name: teacher.name || teacher.user.name,
-            email: teacher.user.email || teacher.email,
-            role: teacher.user.role || role || 'teacher'
-          };
-        } else if (email) {
-          const userObj = await prisma.user.findFirst({ where: { email } });
-          if (userObj) {
-            targetUser = {
-              id: userObj.id,
-              name: userObj.name,
-              email: userObj.email,
-              role: userObj.role || role || 'teacher'
-            };
-          }
-        }
+    let dbUser = null;
+    if (userId) {
+      dbUser = await prisma.user.findUnique({ where: { id: userId } });
+    }
+    if (!dbUser && employeeId) {
+      const teacher = await prisma.teacher.findFirst({
+        where: { OR: [{ id: employeeId }, { employeeId }, { userId: employeeId }] },
+        include: { user: true }
+      });
+      if (teacher?.user) {
+        dbUser = teacher.user;
+      } else {
+        dbUser = await prisma.user.findUnique({ where: { id: employeeId } }).catch(() => null);
       }
-    } catch (err) {
-      console.warn("Prisma lookup in direct-login warning:", err.message);
+    }
+    if (!dbUser && email) {
+      dbUser = await prisma.user.findFirst({
+        where: { email: { equals: String(email).trim(), mode: 'insensitive' } }
+      });
     }
 
-    if (!targetUser) {
-      const demoEmp = DEMO_EMPLOYEES.find(e => e._id === employeeId || e.id === employeeId || e.email === email);
-      targetUser = {
-        id: demoEmp?._id || employeeId || `usr-${Date.now()}`,
-        name: demoEmp?.name || 'Employee User',
-        email: demoEmp?.email || email || 'user@qelvora.in',
-        role: demoEmp?.role || role || 'teacher'
-      };
+    if (!dbUser) {
+      return res.status(404).json({ status: false, message: 'Target user account not found in database' });
     }
 
-    const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_school_crm_platform_2026';
-    const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
+    if (dbUser.isActive === false) {
+      return res.status(403).json({ status: false, message: 'Cannot impersonate a disabled or unapproved user account' });
+    }
 
+    if (!isAdminRole(req.user.role) && isAdminRole(dbUser.role)) {
+      return res.status(403).json({ status: false, message: 'Only primary Administrators may impersonate an Administrator account' });
+    }
+
+    const tv = getUserTokenVersion(dbUser.id);
     const token = jwt.sign(
-      { id: targetUser.id, email: targetUser.email, role: targetUser.role, name: targetUser.name },
-      JWT_SECRET,
-      { expiresIn: JWT_EXPIRES_IN }
+      {
+        id: dbUser.id,
+        email: dbUser.email,
+        role: dbUser.role,
+        name: dbUser.name,
+        tv,
+        iatMs: Date.now(),
+        isImpersonated: true,
+        impersonatedBy: req.user.id
+      },
+      getJwtSecret(),
+      { expiresIn: '1h' }
     );
+
+    await prisma.securityAuditLog.create({
+      data: {
+        userOrRole: req.user.email || req.user.id,
+        action: 'ADMIN_IMPERSONATION',
+        details: `Actor ${req.user.id} (${req.user.role}) impersonated ${dbUser.id} (${dbUser.email}, role=${dbUser.role})`,
+        ipAddress: req.ip || null
+      }
+    }).catch(() => {});
+
+    const safeTarget = {
+      id: dbUser.id,
+      _id: dbUser.id,
+      name: dbUser.name,
+      email: dbUser.email,
+      role: dbUser.role,
+      skip_face: true,
+      skip_location: true,
+      isImpersonated: true,
+      impersonatedBy: req.user.id
+    };
 
     res.json({
       status: true,
-      message: `Direct login successful for ${targetUser.name}`,
+      message: `Direct login successful for ${dbUser.name} (1h impersonation session logged)`,
       access_token: token,
-      user: {
-        id: targetUser.id,
-        name: targetUser.name,
-        email: targetUser.email,
-        role: targetUser.role,
-        skip_face: true,
-        skip_location: true
-      }
+      expiresIn: '1h',
+      user: safeTarget
     });
   } catch (err) {
     res.status(500).json({ status: false, message: err.message });

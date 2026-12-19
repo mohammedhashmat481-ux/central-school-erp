@@ -1,12 +1,12 @@
 import express from 'express';
 import { prisma, formatLegacyId } from '../db/prisma.js';
-import { protect } from '../middleware/authMiddleware.js';
+import { protect, authorize } from '../middleware/authMiddleware.js';
 import cache from '../lib/cache.js';
 
 const router = express.Router();
 
 // GET all timetables with optional filters and rich relation objects
-router.get('/', async (req, res) => {
+router.get('/', protect, async (req, res) => {
   try {
     const { classId, teacherId, standard, section, day, teacher } = req.query;
     const where = {};
@@ -306,7 +306,7 @@ async function resolveTimetablePayload(body) {
 }
 
 // POST create or upsert timetable slot
-router.post('/', async (req, res) => {
+router.post('/', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const resolved = await resolveTimetablePayload(req.body);
 
@@ -374,7 +374,7 @@ router.post('/', async (req, res) => {
 });
 
 // PUT update timetable entry
-router.put('/:id', async (req, res) => {
+router.put('/:id', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { id } = req.params;
     const existing = await prisma.timetable.findUnique({ where: { id } });
@@ -432,7 +432,7 @@ router.put('/:id', async (req, res) => {
 });
 
 // POST bulk timetable update
-router.post('/bulk', async (req, res) => {
+router.post('/bulk', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { teacherId, slots = [] } = req.body;
     let savedCount = 0;
@@ -478,7 +478,7 @@ router.post('/bulk', async (req, res) => {
 });
 
 // DELETE timetable entry
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const existing = await prisma.timetable.findUnique({ where: { id: req.params.id } });
     if (!existing) {

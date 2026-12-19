@@ -113,11 +113,12 @@ export const ReportCardRenderer = ({
   const stuPhoto = student?.photoUrl || student?.photo || '';
 
   const subjects = Array.isArray(exam?.subjects) ? exam.subjects : [];
+  const isPendingEval = subjects.length === 0 || exam?.evaluationStatus === 'NOT_EVALUATED' || exam?.result === 'PENDING';
   const totalObtained = exam?.totalObtained ?? subjects.reduce((s, x) => s + (x.isAbsent ? 0 : Number(x.marksObtained || 0)), 0);
   const totalMax = exam?.totalMax ?? subjects.reduce((s, x) => s + Number(x.maxMarks || 100), 0);
-  const pct = exam?.percentage ?? (totalMax > 0 ? Number(((totalObtained / totalMax) * 100).toFixed(1)) : 0);
-  const overall = getGradeFromPct(pct);
-  const gradeDisplay = exam?.grade || exam?.calculatedGrade || overall.grade;
+  const pct = isPendingEval ? 0 : (exam?.percentage ?? (totalMax > 0 ? Number(((totalObtained / totalMax) * 100).toFixed(1)) : 0));
+  const overall = isPendingEval ? { grade: 'N/A', label: 'Not Evaluated' } : getGradeFromPct(pct);
+  const gradeDisplay = isPendingEval ? 'N/A' : (exam?.grade || exam?.calculatedGrade || overall.grade);
   const attendanceText = exam?.attendancePct != null ? `${exam.attendancePct}%` : '—';
 
   const normalizedSubjects = subjects.map((s) => {
@@ -139,9 +140,11 @@ export const ReportCardRenderer = ({
 
   const needsHelpSub = normalizedSubjects.slice().sort((a, b) => a.pct - b.pct).find(s => s.pct < 70);
   const topSub = normalizedSubjects.slice().sort((a, b) => b.pct - a.pct)[0];
-  const teacherNote = topSub
-    ? `${stuName} achieved ${pct}% overall with strongest performance in ${topSub.name} (${topSub.obt}/${topSub.max}).${needsHelpSub ? ` Focused revision in ${needsHelpSub.name} is recommended.` : ' Keep up the consistent effort!'}`
-    : `${stuName}'s official progress report for ${examTitle}.`;
+  const teacherNote = isPendingEval
+    ? `Marks have not yet been entered for ${stuName} in ${examTitle} (Evaluation Pending).`
+    : topSub
+      ? `${stuName} achieved ${pct}% overall with strongest performance in ${topSub.name} (${topSub.obt}/${topSub.max}).${needsHelpSub ? ` Focused revision in ${needsHelpSub.name} is recommended.` : ' Keep up the consistent effort!'}`
+      : `${stuName}'s official progress report for ${examTitle}.`;
 
   const printToolbar = onPrint ? (
     <div className="flex justify-end mb-2 print:hidden">

@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
@@ -5,9 +6,9 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import PDFDocument from 'pdfkit';
 import { prisma } from '../src/db/prisma.js';
+import { getJwtSecret } from '../src/config/jwt.js';
 
 const BASE_URL = process.env.E2E_BASE_URL || 'http://localhost:8020';
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_school_crm_platform_2026';
 const RUN_TAG = `E2E_${Date.now()}`;
 
 const results = [];
@@ -27,7 +28,7 @@ function assert(cond, msg) {
 function signToken(user) {
   return jwt.sign(
     { id: user.id, name: user.name, email: user.email, role: user.role },
-    JWT_SECRET,
+    getJwtSecret(),
     { expiresIn: '2h' }
   );
 }

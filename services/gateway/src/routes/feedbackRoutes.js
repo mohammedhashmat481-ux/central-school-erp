@@ -1,78 +1,12 @@
 import express from 'express';
 import { prisma, formatLegacyId } from '../db/prisma.js';
+import { protect, authorize } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
 
-// Fallback seed evaluations if table has few items
-const SEED_EVALUATIONS = [
-  {
-    teacherName: 'Dr. Rajesh Sharma',
-    rating: 5,
-    feedback: '[Parent | Mr. & Mrs. Sharma | Child: Rahul | 10th-A | Mathematics] Dr. Sharma makes complex calculus and coordinate geometry extremely intuitive. My son scored 96% in his term exam!'
-  },
-  {
-    teacherName: 'Priya Patel',
-    rating: 5,
-    feedback: '[Student | Aarav Mehta | Roll: 10A-04 | 10th-A | Physics] Outstanding practical lab sessions! The interactive physics demonstrations and experiments make learning fun.'
-  },
-  {
-    teacherName: 'Ananya Sen',
-    rating: 5,
-    feedback: '[Student | Sneha Kulkarni | Roll: 10C-12 | 10th-C | Chemistry] Very methodical and approachable educator. Regularly clarifies doubts after class and gives constructive feedback.'
-  },
-  {
-    teacherName: 'Arjun Nair',
-    rating: 5,
-    feedback: '[Student | Rohan Joshi | Roll: 9B-08 | 9th-B | Computer Science] The Python coding and AI assignments are inspiring and well aligned with real-world tech standards.'
-  },
-  {
-    teacherName: 'Vikram Singh',
-    rating: 4,
-    feedback: '[Parent | Sunita Verma | Child: Diya | 8th-A | Biology] Great diagrams and detailed explanations of human anatomy. Very attentive towards every student.'
-  },
-  {
-    teacherName: 'Dr. Rajesh Sharma',
-    rating: 5,
-    feedback: '[Student | Ananya Gupta | Roll: 10B-02 | 10th-B | Mathematics] Best math teacher! Cleared my fear of quadratic equations and probability.'
-  },
-  {
-    teacherName: 'Priya Patel',
-    rating: 4,
-    feedback: '[Parent | Rajesh Rao | Child: Varun | 9th-A | Physics] Very punctual and rigorous. Physics conceptual tests help identify weak areas early.'
-  },
-  {
-    teacherName: 'Sneha Reddy',
-    rating: 5,
-    feedback: '[Student | Tanvi Sharma | Roll: 10A-18 | 10th-A | English] Literature analysis and creative writing workshops have significantly improved our essay scoring.'
-  }
-];
-
-// Helper to seed if database has fewer than 6 entries
-async function ensureSeedData() {
-  try {
-    const count = await prisma.teacherFeedback.count();
-    if (count < 5) {
-      for (const item of SEED_EVALUATIONS) {
-        await prisma.teacherFeedback.create({
-          data: item
-        });
-      }
-    }
-  } catch (e) {
-    console.warn('Could not ensure seed feedback data:', e.message);
-  }
-}
-
 // Map teacher names to their primary subject from database
 async function getTeacherSubjectMap() {
-  const map = {
-    'Dr. Rajesh Sharma': 'Mathematics',
-    'Priya Patel': 'Physics',
-    'Ananya Sen': 'Chemistry',
-    'Vikram Singh': 'Biology',
-    'Sneha Reddy': 'English',
-    'Arjun Nair': 'Computer Science'
-  };
+  const map = {};
   try {
     const mappings = await prisma.teacherClassSubjectMapping.findMany();
     mappings.forEach(m => {
@@ -81,7 +15,7 @@ async function getTeacherSubjectMap() {
       }
     });
   } catch (err) {
-    // fallback to static map
+    // ignore mapping lookup error
   }
   return map;
 }
@@ -152,9 +86,8 @@ function parseFeedbackEntry(fb, teacherSubjectMap = {}) {
 }
 
 // GET /api/feedback/admin/all & /api/feedback/admin
-router.get(['/admin/all', '/admin'], async (req, res) => {
+router.get(['/admin/all', '/admin'], protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
-    await ensureSeedData();
 
     const { search = '', rating, role, evaluatorType, teacher, class: classFilter, exportCsv } = req.query;
 
@@ -278,31 +211,13 @@ router.get(['/admin/all', '/admin'], async (req, res) => {
       }
     });
   } catch (err) {
-    console.error('Warning in /api/feedback/admin/all:', err.message);
-    const teacherSubjectMap = await getTeacherSubjectMap().catch(() => ({}));
-    const fallbackList = SEED_EVALUATIONS.map(item => parseFeedbackEntry(item, teacherSubjectMap));
-    return res.json({
-      status: true,
-      data: {
-        feedback: fallbackList,
-        summary: {
-          averageRating: 4.8,
-          totalReviews: fallbackList.length,
-          starCounts: { 5: fallbackList.length - 2, 4: 2, 3: 0, 2: 0, 1: 0 },
-          starPercentages: { 5: 75, 4: 25, 3: 0, 2: 0, 1: 0 },
-          studentReviewsCount: fallbackList.filter(f => f.evaluatorType === 'Student').length,
-          parentReviewsCount: fallbackList.filter(f => f.evaluatorType === 'Parent').length,
-          avgStudentRating: 4.9,
-          avgParentRating: 4.7,
-          positivePercentage: 100
-        }
-      }
-    });
+    console.error('Error in /api/feedback/admin/all:', err.message);
+    return res.status(500).json({ status: false, message: 'Failed to load teacher feedback' });
   }
 });
 
 // GET /api/feedback/teacher/analytics
-router.get('/teacher/analytics', async (req, res) => {
+router.get('/teacher/analytics', protect, authorize('admin', 'principal', 'teacher'), async (req, res) => {
   try {
     const rawFeedbacks = await prisma.teacherFeedback.findMany({
       orderBy: { createdAt: 'desc' }
@@ -367,7 +282,7 @@ router.get('/teacher/analytics', async (req, res) => {
 });
 
 // GET /api/feedback/video/:videoId
-router.get('/video/:videoId', async (req, res) => {
+router.get('/video/:videoId', protect, async (req, res) => {
   try {
     const { videoId } = req.params;
     let video = null;
@@ -388,7 +303,7 @@ router.get('/video/:videoId', async (req, res) => {
 });
 
 // POST /api/feedback
-router.post('/', async (req, res) => {
+router.post('/', protect, async (req, res) => {
   try {
     const {
       teacherName,
@@ -445,7 +360,7 @@ router.post('/', async (req, res) => {
 });
 
 // PUT /api/feedback/:id
-router.put('/:id', async (req, res) => {
+router.put('/:id', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { rating, suggestion, comment } = req.body;
     const updateData = {};
@@ -463,7 +378,7 @@ router.put('/:id', async (req, res) => {
 });
 
 // DELETE /api/feedback/:id
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     await prisma.teacherFeedback.delete({
       where: { id: req.params.id }

@@ -1,9 +1,10 @@
 import express from 'express';
 import { previousBalanceStore } from '../db/previousBalanceStore.js';
 import { prisma } from '../db/prisma.js';
-import { protect } from '../middleware/authMiddleware.js';
+import { protect, authorize } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
+router.use(protect, authorize('admin', 'principal', 'accountant', 'bursar', 'perm:fees_management'));
 
 // GET /api/previous-balance - List all previous balance records
 router.get('/', protect, async (req, res) => {

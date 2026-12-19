@@ -2,9 +2,9 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
-import { fileURLToPath } from 'url';
 import { prisma } from '../db/prisma.js';
 import { protect } from '../middleware/authMiddleware.js';
+import { resolveUploadSubdir } from '../db/storagePaths.js';
 import {
   generateMultiSubjectPaper,
   regenerateSingleQuestion,
@@ -32,14 +32,8 @@ import {
   deleteStudyMaterial
 } from '../lib/studyMaterial/studyMaterialService.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
 // Configure secure Multer storage for educational PDF resources
-const uploadDir = path.resolve(__dirname, '../../uploads/resources');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
-}
+const uploadDir = resolveUploadSubdir('resources');
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {

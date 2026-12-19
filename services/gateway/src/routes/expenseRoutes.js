@@ -2,14 +2,23 @@ import express from 'express';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
-import { fileURLToPath } from 'url';
 import XLSX from 'xlsx';
 import PDFDocument from 'pdfkit';
 
-import { Expense } from '../models/Expense.js';
-import { ExpenseCategory } from '../models/ExpenseCategory.js';
+import prisma from '../db/prisma.js';
 import { protect } from '../middleware/authMiddleware.js';
+import { resolveUploadSubdir } from '../db/storagePaths.js';
 import {
+  VALID_PAYMENT_METHODS,
+  normalizeCategoryName,
+  parseRupeesToPaise,
+  paiseToDecimalString,
+  paiseToRupeesNumber,
+  paiseSharePercentage,
+  serializeExpense,
+  serializeCategory,
+  findCategoryByAnyId,
+  findExpenseByAnyId,
   ensureDefaultCategories,
   getNextExpenseNumber,
   getFinancialYearRange,
@@ -18,16 +27,10 @@ import {
   getSchoolBranding
 } from '../services/expenseService.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
 const router = express.Router();
 
 // ── File Upload Config for Receipts & Bills ──────────────────────────────────
-const uploadDir = path.resolve(__dirname, '../../uploads/expenses');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
-}
+const uploadDir = resolveUploadSubdir('expenses');
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
@@ -57,7 +60,22 @@ const upload = multer({
   limits: { fileSize: 10 * 1024 * 1024 } // 10MB max
 });
 
-// ── Multi-Tenant School ID Helper ───────────────────────────────────────────
+const cleanupUploadedFile = (file) => {
+  if (file?.path) {
+    try {
+      if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+    } catch (_) {}
+  }
+};
+
+const isUniqueConstraintOn = (err, fieldName) => {
+  if (!err || err.code !== 'P2002') return false;
+  const target = err.meta?.target;
+  if (Array.isArray(target)) return target.includes(fieldName);
+  return String(target || err.message || '').includes(fieldName);
+};
+
+// ── School ID Helper ──────────────────────────────────────────────────────────
 // Never trust school IDs supplied by the frontend; derive from authenticated user
 const getSchoolId = (req) => {
   return (
@@ -95,6 +113,43 @@ const checkExpensePermission = (req, res, next) => {
   next();
 };
 
+// Build reusable Prisma `where` clause for filters
+function buildExpenseFilterWhere(schoolId, { search, category, paymentMethod, date, startDate, endDate, month, year } = {}) {
+  const where = { schoolId, isDeleted: false };
+
+  if (search && search.trim()) {
+    const s = search.trim();
+    where.OR = [
+      { paidTo: { contains: s, mode: 'insensitive' } },
+      { description: { contains: s, mode: 'insensitive' } },
+      { referenceNumber: { contains: s, mode: 'insensitive' } },
+      { expenseNumber: { contains: s, mode: 'insensitive' } },
+      { category: { contains: s, mode: 'insensitive' } }
+    ];
+  }
+
+  if (category && category !== 'All' && category.trim()) {
+    where.category = category.trim();
+  }
+
+  if (paymentMethod && paymentMethod !== 'All' && paymentMethod.trim()) {
+    where.paymentMethod = paymentMethod.trim();
+  }
+
+  if (date) {
+    where.dateString = String(date);
+  } else if (startDate || endDate) {
+    where.date = {};
+    if (startDate) where.date.gte = new Date(`${startDate}T00:00:00.000Z`);
+    if (endDate) where.date.lte = new Date(`${endDate}T23:59:59.999Z`);
+  } else if (month && year) {
+    const mRange = getMonthRange(year, month);
+    where.date = { gte: mRange.start, lte: mRange.end };
+  }
+
+  return where;
+}
+
 // Apply auth & permission to all expense endpoints
 router.use(protect, checkExpensePermission);
 
@@ -108,138 +163,106 @@ router.get('/dashboard', async (req, res) => {
 
     const now = new Date();
     const todayStr = now.toISOString().slice(0, 10);
-
-    // Today Range
-    const todayStart = new Date(todayStr + 'T00:00:00.000Z');
-    const todayEnd = new Date(todayStr + 'T23:59:59.999Z');
-
-    // Week Range
     const week = getWeekRange(now);
-
-    // Month Range
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth() + 1;
-    const month = getMonthRange(currentYear, currentMonth);
-
-    // Financial Year Range
+    const month = getMonthRange(now.getFullYear(), now.getMonth() + 1);
     const fy = getFinancialYearRange(now);
+    const sixMonthsAgo = new Date(new Date().setMonth(now.getMonth() - 5, 1));
 
-    const matchBase = { schoolId, isDeleted: false };
+    const baseWhere = { schoolId, isDeleted: false };
 
-    // Aggregate key KPI numbers
     const [
       todayAgg,
       weekAgg,
       monthAgg,
       fyAgg,
       totalCount,
-      categoryAgg,
-      trendAgg,
-      recentExpenses
+      categoryGroups,
+      trendRows,
+      recentRows
     ] = await Promise.all([
-      // 1. Today Total
-      Expense.aggregate([
-        { $match: { ...matchBase, dateString: todayStr } },
-        { $group: { _id: null, totalPaise: { $sum: '$amountPaise' }, count: { $sum: 1 } } }
-      ]),
-
-      // 2. Week Total
-      Expense.aggregate([
-        { $match: { ...matchBase, date: { $gte: week.start, $lte: week.end } } },
-        { $group: { _id: null, totalPaise: { $sum: '$amountPaise' }, count: { $sum: 1 } } }
-      ]),
-
-      // 3. Month Total
-      Expense.aggregate([
-        { $match: { ...matchBase, date: { $gte: month.start, $lte: month.end } } },
-        { $group: { _id: null, totalPaise: { $sum: '$amountPaise' }, count: { $sum: 1 } } }
-      ]),
-
-      // 4. Financial Year Total
-      Expense.aggregate([
-        { $match: { ...matchBase, date: { $gte: fy.start, $lte: fy.end } } },
-        { $group: { _id: null, totalPaise: { $sum: '$amountPaise' }, count: { $sum: 1 } } }
-      ]),
-
-      // 5. Total Transactions
-      Expense.countDocuments(matchBase),
-
-      // 6. Category-wise Breakdown (for current FY)
-      Expense.aggregate([
-        { $match: { ...matchBase, date: { $gte: fy.start, $lte: fy.end } } },
-        {
-          $group: {
-            _id: '$category',
-            totalPaise: { $sum: '$amountPaise' },
-            count: { $sum: 1 }
-          }
-        },
-        { $sort: { totalPaise: -1 } }
-      ]),
-
-      // 7. Monthly Trend (Past 6 months)
-      Expense.aggregate([
-        {
-          $match: {
-            ...matchBase,
-            date: {
-              $gte: new Date(new Date().setMonth(now.getMonth() - 5, 1))
-            }
-          }
-        },
-        {
-          $group: {
-            _id: {
-              year: { $year: '$date' },
-              month: { $month: '$date' }
-            },
-            totalPaise: { $sum: '$amountPaise' },
-            count: { $sum: 1 }
-          }
-        },
-        { $sort: { '_id.year': 1, '_id.month': 1 } }
-      ]),
-
-      // 8. Recent 5 Transactions
-      Expense.find(matchBase)
-        .sort({ date: -1, createdAt: -1 })
-        .limit(5)
-        .lean()
+      prisma.expense.aggregate({
+        where: { ...baseWhere, dateString: todayStr },
+        _sum: { amountPaise: true },
+        _count: { _all: true }
+      }),
+      prisma.expense.aggregate({
+        where: { ...baseWhere, date: { gte: week.start, lte: week.end } },
+        _sum: { amountPaise: true },
+        _count: { _all: true }
+      }),
+      prisma.expense.aggregate({
+        where: { ...baseWhere, date: { gte: month.start, lte: month.end } },
+        _sum: { amountPaise: true },
+        _count: { _all: true }
+      }),
+      prisma.expense.aggregate({
+        where: { ...baseWhere, date: { gte: fy.start, lte: fy.end } },
+        _sum: { amountPaise: true },
+        _count: { _all: true }
+      }),
+      prisma.expense.count({ where: baseWhere }),
+      prisma.expense.groupBy({
+        by: ['category'],
+        where: { ...baseWhere, date: { gte: fy.start, lte: fy.end } },
+        _sum: { amountPaise: true },
+        _count: { _all: true },
+        orderBy: { _sum: { amountPaise: 'desc' } }
+      }),
+      // Explicitly group in UTC to match legacy MongoDB $year/$month behavior
+      prisma.$queryRaw`
+        SELECT
+          EXTRACT(YEAR FROM ("date" AT TIME ZONE 'UTC'))::int AS year,
+          EXTRACT(MONTH FROM ("date" AT TIME ZONE 'UTC'))::int AS month,
+          COALESCE(SUM("amountPaise"), 0)::bigint AS "totalPaise",
+          COUNT(*)::int AS count
+        FROM "Expense"
+        WHERE "schoolId" = ${schoolId}
+          AND "isDeleted" = false
+          AND "date" >= ${sixMonthsAgo}
+        GROUP BY 1, 2
+        ORDER BY 1 ASC, 2 ASC
+      `,
+      prisma.expense.findMany({
+        where: baseWhere,
+        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+        take: 5
+      })
     ]);
 
-    const todayTotal = todayAgg[0] ? Number((todayAgg[0].totalPaise / 100).toFixed(2)) : 0;
-    const weekTotal = weekAgg[0] ? Number((weekAgg[0].totalPaise / 100).toFixed(2)) : 0;
-    const monthTotal = monthAgg[0] ? Number((monthAgg[0].totalPaise / 100).toFixed(2)) : 0;
-    const fyTotal = fyAgg[0] ? Number((fyAgg[0].totalPaise / 100).toFixed(2)) : 0;
+    const todayPaise = BigInt(todayAgg._sum?.amountPaise ?? 0n);
+    const weekPaise = BigInt(weekAgg._sum?.amountPaise ?? 0n);
+    const monthPaise = BigInt(monthAgg._sum?.amountPaise ?? 0n);
+    const fyPaise = BigInt(fyAgg._sum?.amountPaise ?? 0n);
 
-    // Highest category calculation
-    let highestCategory = null;
-    const categoryBreakdown = categoryAgg.map(cat => {
-      const amount = Number((cat.totalPaise / 100).toFixed(2));
-      const percentage = fyTotal > 0 ? Number(((amount / fyTotal) * 100).toFixed(1)) : 0;
+    const todayTotal = paiseToRupeesNumber(todayPaise);
+    const weekTotal = paiseToRupeesNumber(weekPaise);
+    const monthTotal = paiseToRupeesNumber(monthPaise);
+    const fyTotal = paiseToRupeesNumber(fyPaise);
+
+    const categoryBreakdown = categoryGroups.map((cat) => {
+      const catPaise = BigInt(cat._sum?.amountPaise ?? 0n);
       return {
-        category: cat._id,
-        amount,
-        count: cat.count,
-        percentage
+        category: cat.category,
+        amount: paiseToRupeesNumber(catPaise),
+        count: cat._count?._all || 0,
+        percentage: paiseSharePercentage(catPaise, fyPaise)
       };
     });
 
-    if (categoryBreakdown.length > 0) {
-      highestCategory = categoryBreakdown[0];
-    }
+    const highestCategory = categoryBreakdown.length > 0 ? categoryBreakdown[0] : null;
 
-    // Format monthly trend chart data
     const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const trendData = trendAgg.map(item => {
-      const monthIndex = item._id.month - 1;
-      const label = `${monthNames[monthIndex]} ${String(item._id.year).slice(-2)}`;
+    const trendData = (trendRows || []).map((item) => {
+      const monthNum = Number(item.month);
+      const yearNum = Number(item.year);
+      const monthIndex = monthNum - 1;
+      const label = `${monthNames[monthIndex] || ''} ${String(yearNum).slice(-2)}`;
       return {
-        year: item._id.year,
-        month: item._id.month,
+        year: yearNum,
+        month: monthNum,
         label,
-        amount: Number((item.totalPaise / 100).toFixed(2)),
-        count: item.count
+        amount: paiseToRupeesNumber(BigInt(item.totalPaise ?? 0n)),
+        count: Number(item.count || 0)
       };
     });
 
@@ -247,18 +270,18 @@ router.get('/dashboard', async (req, res) => {
       success: true,
       data: {
         todayTotal,
-        todayCount: todayAgg[0]?.count || 0,
+        todayCount: todayAgg._count?._all || 0,
         weekTotal,
-        weekCount: weekAgg[0]?.count || 0,
+        weekCount: weekAgg._count?._all || 0,
         monthTotal,
-        monthCount: monthAgg[0]?.count || 0,
+        monthCount: monthAgg._count?._all || 0,
         fyTotal,
         fyLabel: fy.label,
         totalTransactions: totalCount,
         highestCategory,
         categoryBreakdown,
         trendData,
-        recentExpenses
+        recentExpenses: recentRows.map(serializeExpense)
       }
     });
   } catch (err) {
@@ -276,27 +299,33 @@ router.get('/categories', async (req, res) => {
     await ensureDefaultCategories(schoolId, req.user);
 
     const includeInactive = req.query.includeInactive === 'true';
-    const filter = { schoolId };
-    if (!includeInactive) filter.isActive = true;
+    const where = { schoolId };
+    if (!includeInactive) where.isActive = true;
 
-    const categories = await ExpenseCategory.find(filter).sort({ name: 1 }).lean();
-
-    // Attach transaction counts and total spent per category
-    const stats = await Expense.aggregate([
-      { $match: { schoolId, isDeleted: false } },
-      { $group: { _id: '$category', count: { $sum: 1 }, totalPaise: { $sum: '$amountPaise' } } }
+    const [categories, stats] = await Promise.all([
+      prisma.expenseCategory.findMany({
+        where,
+        orderBy: { name: 'asc' }
+      }),
+      prisma.expense.groupBy({
+        by: ['category'],
+        where: { schoolId, isDeleted: false },
+        _sum: { amountPaise: true },
+        _count: { _all: true }
+      })
     ]);
 
     const statsMap = {};
-    stats.forEach(s => {
-      statsMap[s._id] = {
-        count: s.count,
-        totalAmount: Number((s.totalPaise / 100).toFixed(2))
+    stats.forEach((s) => {
+      const catPaise = BigInt(s._sum?.amountPaise ?? 0n);
+      statsMap[s.category] = {
+        count: s._count?._all || 0,
+        totalAmount: paiseToRupeesNumber(catPaise)
       };
     });
 
-    const enriched = categories.map(cat => ({
-      ...cat,
+    const enriched = categories.map((cat) => ({
+      ...serializeCategory(cat),
       expenseCount: statsMap[cat.name]?.count || 0,
       totalSpent: statsMap[cat.name]?.totalAmount || 0
     }));
@@ -317,27 +346,44 @@ router.post('/categories', async (req, res) => {
     }
 
     const trimmedName = name.trim();
-    const existing = await ExpenseCategory.findOne({
-      schoolId,
-      name: { $regex: new RegExp(`^${trimmedName}$`, 'i') }
+    if (trimmedName.length > 100) {
+      return res.status(400).json({ success: false, message: 'Category name cannot exceed 100 characters' });
+    }
+
+    const nameNormalized = normalizeCategoryName(trimmedName);
+    const existing = await prisma.expenseCategory.findFirst({
+      where: { schoolId, nameNormalized }
     });
 
     if (existing) {
       return res.status(400).json({ success: false, message: `Category "${trimmedName}" already exists` });
     }
 
-    const category = await ExpenseCategory.create({
-      schoolId,
-      name: trimmedName,
-      description: description?.trim() || '',
-      color: color || '#3B82F6',
-      isActive: true,
-      isDefault: false,
-      createdBy: { id: req.user.id || req.user._id, name: req.user.name, role: req.user.role }
+    const category = await prisma.expenseCategory.create({
+      data: {
+        schoolId,
+        name: trimmedName,
+        nameNormalized,
+        description: description?.trim() || '',
+        color: color || '#3B82F6',
+        isActive: true,
+        isDefault: false,
+        createdBy: { id: req.user.id || req.user._id, name: req.user.name, role: req.user.role }
+      }
     });
 
-    res.status(201).json({ success: true, message: 'Category added successfully', data: category });
+    res.status(201).json({
+      success: true,
+      message: 'Category added successfully',
+      data: serializeCategory(category)
+    });
   } catch (err) {
+    if (isUniqueConstraintOn(err, 'nameNormalized')) {
+      return res.status(400).json({
+        success: false,
+        message: `Category "${String(req.body?.name || '').trim()}" already exists`
+      });
+    }
     res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -347,41 +393,67 @@ router.put('/categories/:id', async (req, res) => {
     const schoolId = getSchoolId(req);
     const { name, description, color, isActive } = req.body;
 
-    const category = await ExpenseCategory.findOne({ _id: req.params.id, schoolId });
+    const category = await findCategoryByAnyId(schoolId, req.params.id);
     if (!category) {
       return res.status(404).json({ success: false, message: 'Category not found' });
     }
 
     const oldName = category.name;
-    const newName = name ? name.trim() : oldName;
+    const newName = name !== undefined && String(name).trim() ? String(name).trim() : oldName;
+    if (newName.length > 100) {
+      return res.status(400).json({ success: false, message: 'Category name cannot exceed 100 characters' });
+    }
 
-    if (name && newName.toLowerCase() !== oldName.toLowerCase()) {
-      const duplicate = await ExpenseCategory.findOne({
-        schoolId,
-        _id: { $ne: category._id },
-        name: { $regex: new RegExp(`^${newName}$`, 'i') }
+    const newNormalized = normalizeCategoryName(newName);
+    if (newNormalized !== category.nameNormalized) {
+      const duplicate = await prisma.expenseCategory.findFirst({
+        where: {
+          schoolId,
+          nameNormalized: newNormalized,
+          id: { not: category.id }
+        }
       });
       if (duplicate) {
         return res.status(400).json({ success: false, message: `Category "${newName}" already exists` });
       }
-
-      // If renamed, update category name in all past expenses
-      await Expense.updateMany(
-        { schoolId, category: oldName },
-        { $set: { category: newName } }
-      );
     }
 
-    category.name = newName;
-    if (description !== undefined) category.description = description.trim();
-    if (color) category.color = color;
-    if (isActive !== undefined) category.isActive = Boolean(isActive);
-    category.updatedBy = { id: req.user.id || req.user._id, name: req.user.name, role: req.user.role };
+    const updated = await prisma.$transaction(async (tx) => {
+      if (newName !== oldName) {
+        await tx.expense.updateMany({
+          where: {
+            schoolId,
+            OR: [{ categoryId: category.id }, { category: oldName }]
+          },
+          data: { category: newName, categoryId: category.id }
+        });
+      }
 
-    await category.save();
+      return tx.expenseCategory.update({
+        where: { id: category.id },
+        data: {
+          name: newName,
+          nameNormalized: newNormalized,
+          ...(description !== undefined ? { description: String(description).trim() } : {}),
+          ...(color ? { color } : {}),
+          ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
+          updatedBy: { id: req.user.id || req.user._id, name: req.user.name, role: req.user.role }
+        }
+      });
+    });
 
-    res.json({ success: true, message: 'Category updated successfully', data: category });
+    res.json({
+      success: true,
+      message: 'Category updated successfully',
+      data: serializeCategory(updated)
+    });
   } catch (err) {
+    if (isUniqueConstraintOn(err, 'nameNormalized')) {
+      return res.status(400).json({
+        success: false,
+        message: `Category "${String(req.body?.name || '').trim()}" already exists`
+      });
+    }
     res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -389,13 +461,18 @@ router.put('/categories/:id', async (req, res) => {
 router.delete('/categories/:id', async (req, res) => {
   try {
     const schoolId = getSchoolId(req);
-    const category = await ExpenseCategory.findOne({ _id: req.params.id, schoolId });
+    const category = await findCategoryByAnyId(schoolId, req.params.id);
     if (!category) {
       return res.status(404).json({ success: false, message: 'Category not found' });
     }
 
-    // Check if any expenses are linked to this category
-    const usedCount = await Expense.countDocuments({ schoolId, category: category.name, isDeleted: false });
+    const usedCount = await prisma.expense.count({
+      where: {
+        schoolId,
+        isDeleted: false,
+        OR: [{ categoryId: category.id }, { category: category.name }]
+      }
+    });
     if (usedCount > 0) {
       return res.status(400).json({
         success: false,
@@ -403,7 +480,7 @@ router.delete('/categories/:id', async (req, res) => {
       });
     }
 
-    await ExpenseCategory.deleteOne({ _id: category._id });
+    await prisma.expenseCategory.delete({ where: { id: category.id } });
     res.json({ success: true, message: 'Category deleted successfully' });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -433,71 +510,34 @@ router.get('/', async (req, res) => {
       sortOrder = 'desc'
     } = req.query;
 
-    const query = { schoolId, isDeleted: false };
-
-    // Search filter
-    if (search && search.trim()) {
-      const s = search.trim();
-      query.$or = [
-        { paidTo: { $regex: s, $options: 'i' } },
-        { description: { $regex: s, $options: 'i' } },
-        { referenceNumber: { $regex: s, $options: 'i' } },
-        { expenseNumber: { $regex: s, $options: 'i' } },
-        { category: { $regex: s, $options: 'i' } }
-      ];
-    }
-
-    // Category filter
-    if (category && category !== 'All' && category.trim()) {
-      query.category = category.trim();
-    }
-
-    // Payment method filter
-    if (paymentMethod && paymentMethod !== 'All' && paymentMethod.trim()) {
-      query.paymentMethod = paymentMethod.trim();
-    }
-
-    // Date filters
-    if (date) {
-      query.dateString = date;
-    } else if (startDate || endDate) {
-      query.date = {};
-      if (startDate) {
-        query.date.$gte = new Date(startDate + 'T00:00:00.000Z');
-      }
-      if (endDate) {
-        query.date.$lte = new Date(endDate + 'T23:59:59.999Z');
-      }
-    }
-
-    // Sorting
-    const sort = {};
-    if (sortBy === 'amount') {
-      sort.amountPaise = sortOrder === 'asc' ? 1 : -1;
-    } else {
-      sort.date = sortOrder === 'asc' ? 1 : -1;
-      sort.createdAt = sortOrder === 'asc' ? 1 : -1;
-    }
+    const where = buildExpenseFilterWhere(schoolId, { search, category, paymentMethod, date, startDate, endDate });
+    const dir = sortOrder === 'asc' ? 'asc' : 'desc';
+    const orderBy = sortBy === 'amount'
+      ? [{ amountPaise: dir }, { createdAt: dir }]
+      : [{ date: dir }, { createdAt: dir }];
 
     const [expenses, total, summaryAgg] = await Promise.all([
-      Expense.find(query)
-        .sort(sort)
-        .skip(skip)
-        .limit(limit)
-        .lean(),
-      Expense.countDocuments(query),
-      Expense.aggregate([
-        { $match: query },
-        { $group: { _id: null, totalPaise: { $sum: '$amountPaise' }, count: { $sum: 1 } } }
-      ])
+      prisma.expense.findMany({
+        where,
+        orderBy,
+        skip,
+        take: limit
+      }),
+      prisma.expense.count({ where }),
+      prisma.expense.aggregate({
+        where,
+        _sum: { amountPaise: true },
+        _count: { _all: true }
+      })
     ]);
 
-    const filteredTotal = summaryAgg[0] ? Number((summaryAgg[0].totalPaise / 100).toFixed(2)) : 0;
+    const filteredPaise = BigInt(summaryAgg._sum?.amountPaise ?? 0n);
+    const filteredTotal = paiseToRupeesNumber(filteredPaise);
 
     res.json({
       success: true,
       data: {
-        expenses,
+        expenses: expenses.map(serializeExpense),
         pagination: {
           total,
           page,
@@ -532,24 +572,33 @@ router.post('/', upload.single('receipt'), async (req, res) => {
 
     // Backend validation
     if (!category || !category.trim()) {
+      cleanupUploadedFile(req.file);
       return res.status(400).json({ success: false, message: 'Expense category is required' });
     }
 
-    const parsedAmount = parseFloat(amount);
-    if (isNaN(parsedAmount) || parsedAmount <= 0) {
+    const amountPaise = parseRupeesToPaise(amount);
+    if (!amountPaise) {
+      cleanupUploadedFile(req.file);
       return res.status(400).json({ success: false, message: 'Expense amount must be a positive number greater than 0' });
     }
 
     if (!paidTo || !paidTo.trim()) {
+      cleanupUploadedFile(req.file);
       return res.status(400).json({ success: false, message: 'Paid To / Vendor Name is required' });
     }
-
-    const validMethods = ['Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Other'];
-    if (!validMethods.includes(paymentMethod)) {
-      return res.status(400).json({ success: false, message: `Invalid payment method. Must be one of: ${validMethods.join(', ')}` });
+    if (paidTo.trim().length > 150) {
+      cleanupUploadedFile(req.file);
+      return res.status(400).json({ success: false, message: 'Vendor name cannot exceed 150 characters' });
     }
 
-    // Determine expense date
+    if (!VALID_PAYMENT_METHODS.includes(paymentMethod)) {
+      cleanupUploadedFile(req.file);
+      return res.status(400).json({
+        success: false,
+        message: `Invalid payment method. Must be one of: ${VALID_PAYMENT_METHODS.join(', ')}`
+      });
+    }
+
     let expDate = new Date();
     if (date) {
       const parsedDate = new Date(date);
@@ -558,12 +607,9 @@ router.post('/', upload.single('receipt'), async (req, res) => {
       }
     }
     const dateString = expDate.toISOString().slice(0, 10);
+    const normalizedAmountStr = paiseToDecimalString(amountPaise);
+    const normalizedAmountNum = Number(normalizedAmountStr);
 
-    // Exact decimal-safe amount representation in integer paise
-    const amountPaise = Math.round(parsedAmount * 100);
-    const normalizedAmount = Number((amountPaise / 100).toFixed(2));
-
-    // Receipt details if uploaded
     let receiptUrl = '';
     let receiptFileName = '';
     if (req.file) {
@@ -571,11 +617,11 @@ router.post('/', upload.single('receipt'), async (req, res) => {
       receiptFileName = req.file.originalname;
     }
 
-    // Generate unique sequential expense number: EXP-YYYYMM-XXXX
-    const expenseNumber = await getNextExpenseNumber(schoolId, expDate);
-
-    // Find category ID if exists
-    const categoryDoc = await ExpenseCategory.findOne({ schoolId, name: category.trim() }).select('_id');
+    const trimmedCategory = category.trim();
+    const categoryDoc = await prisma.expenseCategory.findFirst({
+      where: { schoolId, nameNormalized: normalizeCategoryName(trimmedCategory) },
+      select: { id: true }
+    });
 
     const currentUser = {
       id: req.user.id || req.user._id,
@@ -586,10 +632,10 @@ router.post('/', upload.single('receipt'), async (req, res) => {
     const initialAudit = {
       action: 'CREATE',
       performedBy: currentUser,
-      timestamp: new Date(),
+      timestamp: new Date().toISOString(),
       changes: {
-        amount: normalizedAmount,
-        category: category.trim(),
+        amount: normalizedAmountNum,
+        category: trimmedCategory,
         paidTo: paidTo.trim(),
         paymentMethod,
         date: dateString
@@ -597,239 +643,123 @@ router.post('/', upload.single('receipt'), async (req, res) => {
       notes: 'Expense recorded'
     };
 
-    const expense = await Expense.create({
-      schoolId,
-      expenseNumber,
-      date: expDate,
-      dateString,
-      category: category.trim(),
-      categoryId: categoryDoc?._id || null,
-      amount: normalizedAmount,
-      amountPaise,
-      paidTo: paidTo.trim(),
-      paymentMethod,
-      description: description?.trim() || '',
-      referenceNumber: referenceNumber?.trim() || '',
-      receiptUrl,
-      receiptFileName,
-      academicYear,
-      createdBy: currentUser,
-      updatedBy: currentUser,
-      auditHistory: [initialAudit]
-    });
+    const yearMonthLock = `${schoolId}:EXP-${expDate.getFullYear()}${String(expDate.getMonth() + 1).padStart(2, '0')}`;
+    let created = null;
+    let expenseNumber = '';
+    const MAX_ATTEMPTS = 12;
+
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      try {
+        created = await prisma.$transaction(async (tx) => {
+          // Serialize sequence allocation per school+YYYYMM across concurrent writers
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${yearMonthLock}))`;
+          expenseNumber = await getNextExpenseNumber(schoolId, expDate, tx);
+          return tx.expense.create({
+            data: {
+              schoolId,
+              expenseNumber,
+              date: expDate,
+              dateString,
+              category: trimmedCategory,
+              categoryId: categoryDoc?.id || null,
+              amount: normalizedAmountStr,
+              amountPaise,
+              paidTo: paidTo.trim(),
+              paymentMethod,
+              description: description?.trim() || '',
+              referenceNumber: referenceNumber?.trim() || '',
+              receiptUrl,
+              receiptFileName,
+              academicYear,
+              createdBy: currentUser,
+              updatedBy: currentUser,
+              auditHistory: [initialAudit]
+            }
+          });
+        });
+        break;
+      } catch (err) {
+        if (isUniqueConstraintOn(err, 'expenseNumber') && attempt < MAX_ATTEMPTS - 1) {
+          await new Promise((r) => setTimeout(r, 10 + Math.floor(Math.random() * 25)));
+          continue;
+        }
+        throw err;
+      }
+    }
 
     res.status(201).json({
       success: true,
       message: `Expense ${expenseNumber} recorded successfully!`,
-      data: expense
+      data: serializeExpense(created)
     });
   } catch (err) {
+    cleanupUploadedFile(req.file);
     console.error('Error adding expense:', err);
     res.status(500).json({ success: false, message: err.message });
   }
 });
 
-// Single expense detail with full audit history
-router.get('/:id', async (req, res) => {
-  try {
-    const schoolId = getSchoolId(req);
-    const expense = await Expense.findOne({ _id: req.params.id, schoolId }).lean();
-
-    if (!expense) {
-      return res.status(404).json({ success: false, message: 'Expense not found' });
-    }
-
-    res.json({ success: true, data: expense });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-// Edit expense with audit history
-router.put('/:id', upload.single('receipt'), async (req, res) => {
-  try {
-    const schoolId = getSchoolId(req);
-    const expense = await Expense.findOne({ _id: req.params.id, schoolId, isDeleted: false });
-
-    if (!expense) {
-      return res.status(404).json({ success: false, message: 'Expense not found or has been deleted' });
-    }
-
-    const {
-      date,
-      category,
-      amount,
-      paidTo,
-      paymentMethod,
-      description,
-      referenceNumber,
-      editReason
-    } = req.body;
-
-    const changes = {};
-
-    // Validate and update fields
-    if (amount !== undefined) {
-      const parsedAmount = parseFloat(amount);
-      if (isNaN(parsedAmount) || parsedAmount <= 0) {
-        return res.status(400).json({ success: false, message: 'Expense amount must be a positive number greater than 0' });
-      }
-      const newAmountPaise = Math.round(parsedAmount * 100);
-      const newAmount = Number((newAmountPaise / 100).toFixed(2));
-      if (newAmount !== expense.amount) {
-        changes.amount = { from: expense.amount, to: newAmount };
-        expense.amount = newAmount;
-        expense.amountPaise = newAmountPaise;
-      }
-    }
-
-    if (category && category.trim() !== expense.category) {
-      changes.category = { from: expense.category, to: category.trim() };
-      expense.category = category.trim();
-      const catDoc = await ExpenseCategory.findOne({ schoolId, name: category.trim() }).select('_id');
-      expense.categoryId = catDoc?._id || null;
-    }
-
-    if (paidTo && paidTo.trim() !== expense.paidTo) {
-      changes.paidTo = { from: expense.paidTo, to: paidTo.trim() };
-      expense.paidTo = paidTo.trim();
-    }
-
-    if (paymentMethod && paymentMethod !== expense.paymentMethod) {
-      changes.paymentMethod = { from: expense.paymentMethod, to: paymentMethod };
-      expense.paymentMethod = paymentMethod;
-    }
-
-    if (description !== undefined && description.trim() !== expense.description) {
-      changes.description = { from: expense.description, to: description.trim() };
-      expense.description = description.trim();
-    }
-
-    if (referenceNumber !== undefined && referenceNumber.trim() !== expense.referenceNumber) {
-      changes.referenceNumber = { from: expense.referenceNumber, to: referenceNumber.trim() };
-      expense.referenceNumber = referenceNumber.trim();
-    }
-
-    if (date) {
-      const parsedDate = new Date(date);
-      if (!isNaN(parsedDate.getTime())) {
-        const newDateStr = parsedDate.toISOString().slice(0, 10);
-        if (newDateStr !== expense.dateString) {
-          changes.date = { from: expense.dateString, to: newDateStr };
-          expense.date = parsedDate;
-          expense.dateString = newDateStr;
-        }
-      }
-    }
-
-    if (req.file) {
-      const newUrl = `/uploads/expenses/${req.file.filename}`;
-      changes.receipt = { from: expense.receiptFileName || 'None', to: req.file.originalname };
-      expense.receiptUrl = newUrl;
-      expense.receiptFileName = req.file.originalname;
-    }
-
-    const currentUser = {
-      id: req.user.id || req.user._id,
-      name: req.user.name,
-      role: req.user.role
-    };
-
-    expense.updatedBy = currentUser;
-
-    if (Object.keys(changes).length > 0) {
-      expense.auditHistory.push({
-        action: 'UPDATE',
-        performedBy: currentUser,
-        timestamp: new Date(),
-        changes,
-        notes: editReason?.trim() || 'Expense details updated'
-      });
-      await expense.save();
-    }
-
-    res.json({ success: true, message: 'Expense updated successfully', data: expense });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-// Soft delete with audit log
-router.delete('/:id', async (req, res) => {
-  try {
-    const schoolId = getSchoolId(req);
-    const expense = await Expense.findOne({ _id: req.params.id, schoolId, isDeleted: false });
-
-    if (!expense) {
-      return res.status(404).json({ success: false, message: 'Expense not found' });
-    }
-
-    const currentUser = {
-      id: req.user.id || req.user._id,
-      name: req.user.name,
-      role: req.user.role
-    };
-
-    expense.isDeleted = true;
-    expense.deletedAt = new Date();
-    expense.deletedBy = currentUser;
-    expense.auditHistory.push({
-      action: 'DELETE',
-      performedBy: currentUser,
-      timestamp: new Date(),
-      changes: { isDeleted: true },
-      notes: req.body.reason?.trim() || 'Expense deleted'
-    });
-
-    await expense.save();
-
-    res.json({ success: true, message: `Expense ${expense.expenseNumber} deleted successfully` });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
 // ─────────────────────────────────────────────────────────────────────────────
-// 4. REPORTS: DAILY, WEEKLY, MONTHLY, CUSTOM
+// 4. REPORTS: DAILY, WEEKLY, MONTHLY, CUSTOM (Defined before `/:id`)
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Helper function to aggregate category & payment method totals for reports
-async function generateReportBreakdown(query) {
+async function generateReportBreakdown(where) {
   const [expenses, categoryTotals, paymentMethodTotals, grandTotalAgg] = await Promise.all([
-    Expense.find(query).sort({ date: -1, createdAt: -1 }).lean(),
-    Expense.aggregate([
-      { $match: query },
-      { $group: { _id: '$category', totalPaise: { $sum: '$amountPaise' }, count: { $sum: 1 } } },
-      { $sort: { totalPaise: -1 } }
-    ]),
-    Expense.aggregate([
-      { $match: query },
-      { $group: { _id: '$paymentMethod', totalPaise: { $sum: '$amountPaise' }, count: { $sum: 1 } } },
-      { $sort: { totalPaise: -1 } }
-    ]),
-    Expense.aggregate([
-      { $match: query },
-      { $group: { _id: null, totalPaise: { $sum: '$amountPaise' }, count: { $sum: 1 } } }
-    ])
+    prisma.expense.findMany({
+      where,
+      orderBy: [{ date: 'desc' }, { createdAt: 'desc' }]
+    }),
+    prisma.expense.groupBy({
+      by: ['category'],
+      where,
+      _sum: { amountPaise: true },
+      _count: { _all: true },
+      orderBy: { _sum: { amountPaise: 'desc' } }
+    }),
+    prisma.expense.groupBy({
+      by: ['paymentMethod'],
+      where,
+      _sum: { amountPaise: true },
+      _count: { _all: true },
+      orderBy: { _sum: { amountPaise: 'desc' } }
+    }),
+    prisma.expense.aggregate({
+      where,
+      _sum: { amountPaise: true },
+      _count: { _all: true }
+    })
   ]);
 
-  const grandTotal = grandTotalAgg[0] ? Number((grandTotalAgg[0].totalPaise / 100).toFixed(2)) : 0;
+  const grandTotalPaise = BigInt(grandTotalAgg._sum?.amountPaise ?? 0n);
+  const grandTotal = paiseToRupeesNumber(grandTotalPaise);
 
-  const categories = categoryTotals.map(c => ({
-    category: c._id,
-    amount: Number((c.totalPaise / 100).toFixed(2)),
-    count: c.count,
-    percentage: grandTotal > 0 ? Number(((c.totalPaise / grandTotalAgg[0].totalPaise) * 100).toFixed(1)) : 0
-  }));
+  const categories = categoryTotals.map((c) => {
+    const cPaise = BigInt(c._sum?.amountPaise ?? 0n);
+    return {
+      category: c.category,
+      amount: paiseToRupeesNumber(cPaise),
+      count: c._count?._all || 0,
+      percentage: paiseSharePercentage(cPaise, grandTotalPaise)
+    };
+  });
 
-  const paymentMethods = paymentMethodTotals.map(p => ({
-    method: p._id,
-    amount: Number((p.totalPaise / 100).toFixed(2)),
-    count: p.count,
-    percentage: grandTotal > 0 ? Number(((p.totalPaise / grandTotalAgg[0].totalPaise) * 100).toFixed(1)) : 0
-  }));
+  const paymentMethods = paymentMethodTotals.map((p) => {
+    const pPaise = BigInt(p._sum?.amountPaise ?? 0n);
+    return {
+      method: p.paymentMethod,
+      amount: paiseToRupeesNumber(pPaise),
+      count: p._count?._all || 0,
+      percentage: paiseSharePercentage(pPaise, grandTotalPaise)
+    };
+  });
 
-  return { expenses, categories, paymentMethods, grandTotal, totalCount: expenses.length };
+  return {
+    expenses: expenses.map(serializeExpense),
+    categories,
+    paymentMethods,
+    grandTotal,
+    totalCount: expenses.length
+  };
 }
 
 // Daily Report
@@ -838,14 +768,16 @@ router.get('/reports/daily', async (req, res) => {
     const schoolId = getSchoolId(req);
     const dateStr = req.query.date || new Date().toISOString().slice(0, 10);
 
-    const query = {
+    const where = {
       schoolId,
       isDeleted: false,
       dateString: dateStr
     };
 
-    const report = await generateReportBreakdown(query);
-    const branding = await getSchoolBranding();
+    const [report, branding] = await Promise.all([
+      generateReportBreakdown(where),
+      getSchoolBranding()
+    ]);
 
     res.json({
       success: true,
@@ -880,38 +812,33 @@ router.get('/reports/weekly', async (req, res) => {
       endDate = week.end.toISOString().slice(0, 10);
     }
 
-    const query = {
+    const where = {
       schoolId,
       isDeleted: false,
       date: {
-        $gte: new Date(startDate + 'T00:00:00.000Z'),
-        $lte: new Date(endDate + 'T23:59:59.999Z')
+        gte: new Date(`${startDate}T00:00:00.000Z`),
+        lte: new Date(`${endDate}T23:59:59.999Z`)
       }
     };
 
-    const [report, dailyTotalsAgg] = await Promise.all([
-      generateReportBreakdown(query),
-      Expense.aggregate([
-        { $match: query },
-        {
-          $group: {
-            _id: '$dateString',
-            totalPaise: { $sum: '$amountPaise' },
-            count: { $sum: 1 }
-          }
-        },
-        { $sort: { _id: 1 } }
-      ])
+    const [report, dailyTotalsAgg, branding] = await Promise.all([
+      generateReportBreakdown(where),
+      prisma.expense.groupBy({
+        by: ['dateString'],
+        where,
+        _sum: { amountPaise: true },
+        _count: { _all: true },
+        orderBy: { dateString: 'asc' }
+      }),
+      getSchoolBranding()
     ]);
 
-    const dailyBreakdown = dailyTotalsAgg.map(d => ({
-      date: d._id,
-      amount: Number((d.totalPaise / 100).toFixed(2)),
-      count: d.count,
-      dayName: new Date(d._id).toLocaleDateString('en-IN', { weekday: 'short' })
+    const dailyBreakdown = dailyTotalsAgg.map((d) => ({
+      date: d.dateString,
+      amount: paiseToRupeesNumber(BigInt(d._sum?.amountPaise ?? 0n)),
+      count: d._count?._all || 0,
+      dayName: new Date(d.dateString).toLocaleDateString('en-IN', { weekday: 'short' })
     }));
-
-    const branding = await getSchoolBranding();
 
     res.json({
       success: true,
@@ -940,31 +867,28 @@ router.get('/reports/monthly', async (req, res) => {
 
     const { start, end } = getMonthRange(year, month);
 
-    const query = {
+    const where = {
       schoolId,
       isDeleted: false,
-      date: { $gte: start, $lte: end }
+      date: { gte: start, lte: end }
     };
 
-    const [report, dailyTotalsAgg] = await Promise.all([
-      generateReportBreakdown(query),
-      Expense.aggregate([
-        { $match: query },
-        {
-          $group: {
-            _id: '$dateString',
-            totalPaise: { $sum: '$amountPaise' },
-            count: { $sum: 1 }
-          }
-        },
-        { $sort: { _id: 1 } }
-      ])
+    const [report, dailyTotalsAgg, branding] = await Promise.all([
+      generateReportBreakdown(where),
+      prisma.expense.groupBy({
+        by: ['dateString'],
+        where,
+        _sum: { amountPaise: true },
+        _count: { _all: true },
+        orderBy: { dateString: 'asc' }
+      }),
+      getSchoolBranding()
     ]);
 
-    const dailyBreakdown = dailyTotalsAgg.map(d => ({
-      date: d._id,
-      amount: Number((d.totalPaise / 100).toFixed(2)),
-      count: d.count
+    const dailyBreakdown = dailyTotalsAgg.map((d) => ({
+      date: d.dateString,
+      amount: paiseToRupeesNumber(BigInt(d._sum?.amountPaise ?? 0n)),
+      count: d._count?._all || 0
     }));
 
     const monthNames = [
@@ -972,8 +896,6 @@ router.get('/reports/monthly', async (req, res) => {
       'July', 'August', 'September', 'October', 'November', 'December'
     ];
     const monthLabel = `${monthNames[month - 1]} ${year}`;
-
-    const branding = await getSchoolBranding();
 
     res.json({
       success: true,
@@ -998,24 +920,11 @@ router.get('/reports/custom', async (req, res) => {
     const schoolId = getSchoolId(req);
     const { startDate, endDate, category, paymentMethod } = req.query;
 
-    const query = { schoolId, isDeleted: false };
-
-    if (startDate || endDate) {
-      query.date = {};
-      if (startDate) query.date.$gte = new Date(startDate + 'T00:00:00.000Z');
-      if (endDate) query.date.$lte = new Date(endDate + 'T23:59:59.999Z');
-    }
-
-    if (category && category !== 'All') {
-      query.category = category.trim();
-    }
-
-    if (paymentMethod && paymentMethod !== 'All') {
-      query.paymentMethod = paymentMethod.trim();
-    }
-
-    const report = await generateReportBreakdown(query);
-    const branding = await getSchoolBranding();
+    const where = buildExpenseFilterWhere(schoolId, { startDate, endDate, category, paymentMethod });
+    const [report, branding] = await Promise.all([
+      generateReportBreakdown(where),
+      getSchoolBranding()
+    ]);
 
     res.json({
       success: true,
@@ -1041,28 +950,14 @@ router.get('/reports/custom', async (req, res) => {
 router.get('/export/excel', async (req, res) => {
   try {
     const schoolId = getSchoolId(req);
-    const { type = 'all', date, startDate, endDate, month, year, category, paymentMethod } = req.query;
+    const { date, startDate, endDate, month, year, category, paymentMethod } = req.query;
 
-    const query = { schoolId, isDeleted: false };
+    const where = buildExpenseFilterWhere(schoolId, { date, startDate, endDate, month, year, category, paymentMethod });
+    const [report, branding] = await Promise.all([
+      generateReportBreakdown(where),
+      getSchoolBranding()
+    ]);
 
-    if (date) {
-      query.dateString = date;
-    } else if (startDate || endDate) {
-      query.date = {};
-      if (startDate) query.date.$gte = new Date(startDate + 'T00:00:00.000Z');
-      if (endDate) query.date.$lte = new Date(endDate + 'T23:59:59.999Z');
-    } else if (month && year) {
-      const mRange = getMonthRange(year, month);
-      query.date = { $gte: mRange.start, $lte: mRange.end };
-    }
-
-    if (category && category !== 'All') query.category = category.trim();
-    if (paymentMethod && paymentMethod !== 'All') query.paymentMethod = paymentMethod.trim();
-
-    const report = await generateReportBreakdown(query);
-    const branding = await getSchoolBranding();
-
-    // 1. Transaction Sheet
     const txRows = report.expenses.map((exp, idx) => ({
       'S.No': idx + 1,
       'Expense #': exp.expenseNumber,
@@ -1076,7 +971,6 @@ router.get('/export/excel', async (req, res) => {
       'Recorded By': exp.createdBy?.name || '-'
     }));
 
-    // Add summary row
     txRows.push({
       'S.No': '',
       'Expense #': '',
@@ -1090,7 +984,6 @@ router.get('/export/excel', async (req, res) => {
       'Recorded By': ''
     });
 
-    // 2. Category Summary Sheet
     const catRows = report.categories.map((c, idx) => ({
       'S.No': idx + 1,
       'Expense Category': c.category,
@@ -1099,7 +992,6 @@ router.get('/export/excel', async (req, res) => {
       'Share (%)': `${c.percentage}%`
     }));
 
-    // 3. Payment Method Summary Sheet
     const pmRows = report.paymentMethods.map((p, idx) => ({
       'S.No': idx + 1,
       'Payment Method': p.method,
@@ -1109,17 +1001,15 @@ router.get('/export/excel', async (req, res) => {
     }));
 
     const workbook = XLSX.utils.book_new();
-
     const wsTx = XLSX.utils.json_to_sheet(txRows);
     const wsCat = XLSX.utils.json_to_sheet(catRows);
     const wsPm = XLSX.utils.json_to_sheet(pmRows);
 
-    // Auto-fit column widths
     const setColWidths = (ws, rows) => {
       if (!rows.length) return;
       const keys = Object.keys(rows[0]);
-      ws['!cols'] = keys.map(k => ({
-        wch: Math.max(k.length, ...rows.map(r => String(r[k] || '').length)) + 4
+      ws['!cols'] = keys.map((k) => ({
+        wch: Math.max(k.length, ...rows.map((r) => String(r[k] || '').length)) + 4
       }));
     };
 
@@ -1132,7 +1022,6 @@ router.get('/export/excel', async (req, res) => {
     XLSX.utils.book_append_sheet(workbook, wsPm, 'Payment Methods');
 
     const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
-
     const filename = `Expense_Report_${branding.schoolName.replace(/[^a-zA-Z0-9]/g, '_')}_${Date.now()}.xlsx`;
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -1148,58 +1037,45 @@ router.get('/export/excel', async (req, res) => {
 router.get('/export/pdf', async (req, res) => {
   try {
     const schoolId = getSchoolId(req);
-    const { type = 'all', date, startDate, endDate, month, year, category, paymentMethod } = req.query;
+    const { date, startDate, endDate, month, year, category, paymentMethod } = req.query;
 
-    const query = { schoolId, isDeleted: false };
+    const where = buildExpenseFilterWhere(schoolId, { date, startDate, endDate, month, year, category, paymentMethod });
     let periodText = 'All Expenses';
-
     if (date) {
-      query.dateString = date;
       periodText = `Date: ${date}`;
     } else if (startDate || endDate) {
-      query.date = {};
-      if (startDate) query.date.$gte = new Date(startDate + 'T00:00:00.000Z');
-      if (endDate) query.date.$lte = new Date(endDate + 'T23:59:59.999Z');
       periodText = `Period: ${startDate || 'Start'} to ${endDate || 'End'}`;
     } else if (month && year) {
-      const mRange = getMonthRange(year, month);
-      query.date = { $gte: mRange.start, $lte: mRange.end };
       const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
       periodText = `Month: ${monthNames[parseInt(month, 10) - 1]} ${year}`;
     }
 
-    if (category && category !== 'All') query.category = category.trim();
-    if (paymentMethod && paymentMethod !== 'All') query.paymentMethod = paymentMethod.trim();
-
-    const report = await generateReportBreakdown(query);
-    const branding = await getSchoolBranding();
+    const [report, branding] = await Promise.all([
+      generateReportBreakdown(where),
+      getSchoolBranding()
+    ]);
 
     const doc = new PDFDocument({ margin: 40, size: 'A4' });
-
     const filename = `Expense_Report_${Date.now()}.pdf`;
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
 
     doc.pipe(res);
 
-    // Header Branding
     doc.fillColor('#0F172A').fontSize(18).font('Helvetica-Bold').text(branding.schoolName, { align: 'center' });
     if (branding.logoSubtext) {
       doc.fillColor('#64748B').fontSize(10).font('Helvetica').text(branding.logoSubtext, { align: 'center' });
     }
     doc.moveDown(0.5);
 
-    // Title & Report Meta
     doc.fillColor('#1E293B').fontSize(14).font('Helvetica-Bold').text('SCHOOL EXPENSE MANAGEMENT REPORT', { align: 'center' });
     doc.fillColor('#475569').fontSize(10).font('Helvetica').text(periodText, { align: 'center' });
     doc.text(`Generated on: ${new Date().toLocaleString('en-IN')}`, { align: 'center' });
     doc.moveDown(1);
 
-    // Horizontal divider
     doc.strokeColor('#E2E8F0').lineWidth(1).moveTo(40, doc.y).lineTo(555, doc.y).stroke();
     doc.moveDown(1);
 
-    // Summary Box
     doc.rect(40, doc.y, 515, 50).fillAndStroke('#F8FAFC', '#E2E8F0');
     const boxY = doc.y + 12;
     doc.fillColor('#64748B').fontSize(9).font('Helvetica').text('TOTAL EXPENSES', 60, boxY);
@@ -1214,17 +1090,14 @@ router.get('/export/pdf', async (req, res) => {
     doc.y = boxY + 45;
     doc.moveDown(1);
 
-    // Category Breakdown Header
     doc.fillColor('#0F172A').fontSize(11).font('Helvetica-Bold').text('Top Expense Categories Breakdown');
     doc.moveDown(0.5);
 
-    report.categories.slice(0, 8).forEach(cat => {
+    report.categories.slice(0, 8).forEach((cat) => {
       doc.fillColor('#334155').fontSize(9).font('Helvetica').text(`${cat.category} (${cat.count} txns, ${cat.percentage}%): Rs. ${cat.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`);
     });
 
     doc.moveDown(1);
-
-    // Transactions Table Header
     doc.fillColor('#0F172A').fontSize(11).font('Helvetica-Bold').text('Recent Expense Records');
     doc.moveDown(0.5);
 
@@ -1257,13 +1130,11 @@ router.get('/export/pdf', async (req, res) => {
       rowY += 16;
     });
 
-    // Grand Total Row
     doc.rect(40, rowY, 515, 20).fill('#E2E8F0');
     doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(9);
     doc.text('GRAND TOTAL', 45, rowY + 5);
     doc.text(`Rs. ${report.grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`, 470, rowY + 5, { align: 'right', width: 80 });
 
-    // Footer
     doc.fontSize(8).fillColor('#94A3B8').text(
       'Qelvora School ERP — Simple, Accurate & Audit-Ready Expense Management System',
       40,
@@ -1274,6 +1145,218 @@ router.get('/export/pdf', async (req, res) => {
     doc.end();
   } catch (err) {
     console.error('PDF export error:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 6. SINGLE EXPENSE OPERATIONS (`/:id` kept after `/reports/*` & `/export/*`)
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Single expense detail with full audit history
+router.get('/:id', async (req, res) => {
+  try {
+    const schoolId = getSchoolId(req);
+    const expense = await findExpenseByAnyId(schoolId, req.params.id, { includeDeleted: true });
+
+    if (!expense) {
+      return res.status(404).json({ success: false, message: 'Expense not found' });
+    }
+
+    res.json({ success: true, data: serializeExpense(expense) });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Edit expense with audit history
+router.put('/:id', upload.single('receipt'), async (req, res) => {
+  try {
+    const schoolId = getSchoolId(req);
+    const expense = await findExpenseByAnyId(schoolId, req.params.id, { includeDeleted: false });
+
+    if (!expense) {
+      cleanupUploadedFile(req.file);
+      return res.status(404).json({ success: false, message: 'Expense not found or has been deleted' });
+    }
+
+    const {
+      date,
+      category,
+      amount,
+      paidTo,
+      paymentMethod,
+      description,
+      referenceNumber,
+      editReason
+    } = req.body;
+
+    const changes = {};
+    const updateData = {};
+    const oldPaise = BigInt(expense.amountPaise ?? 0n);
+
+    if (amount !== undefined) {
+      const newPaise = parseRupeesToPaise(amount);
+      if (!newPaise) {
+        cleanupUploadedFile(req.file);
+        return res.status(400).json({ success: false, message: 'Expense amount must be a positive number greater than 0' });
+      }
+      if (newPaise !== oldPaise) {
+        changes.amount = { from: paiseToRupeesNumber(oldPaise), to: paiseToRupeesNumber(newPaise) };
+        updateData.amountPaise = newPaise;
+        updateData.amount = paiseToDecimalString(newPaise);
+      }
+    }
+
+    if (category && category.trim() !== expense.category) {
+      const trimmedCategory = category.trim();
+      changes.category = { from: expense.category, to: trimmedCategory };
+      updateData.category = trimmedCategory;
+      const catDoc = await prisma.expenseCategory.findFirst({
+        where: { schoolId, nameNormalized: normalizeCategoryName(trimmedCategory) },
+        select: { id: true }
+      });
+      updateData.categoryId = catDoc?.id || null;
+    }
+
+    if (paidTo !== undefined) {
+      const trimmedPaidTo = String(paidTo).trim();
+      if (!trimmedPaidTo) {
+        cleanupUploadedFile(req.file);
+        return res.status(400).json({ success: false, message: 'Paid To / Vendor Name is required' });
+      }
+      if (trimmedPaidTo.length > 150) {
+        cleanupUploadedFile(req.file);
+        return res.status(400).json({ success: false, message: 'Vendor name cannot exceed 150 characters' });
+      }
+      if (trimmedPaidTo !== expense.paidTo) {
+        changes.paidTo = { from: expense.paidTo, to: trimmedPaidTo };
+        updateData.paidTo = trimmedPaidTo;
+      }
+    }
+
+    if (paymentMethod !== undefined) {
+      if (!VALID_PAYMENT_METHODS.includes(paymentMethod)) {
+        cleanupUploadedFile(req.file);
+        return res.status(400).json({
+          success: false,
+          message: `Invalid payment method. Must be one of: ${VALID_PAYMENT_METHODS.join(', ')}`
+        });
+      }
+      if (paymentMethod !== expense.paymentMethod) {
+        changes.paymentMethod = { from: expense.paymentMethod, to: paymentMethod };
+        updateData.paymentMethod = paymentMethod;
+      }
+    }
+
+    if (description !== undefined && String(description).trim() !== expense.description) {
+      const trimmedDesc = String(description).trim();
+      changes.description = { from: expense.description, to: trimmedDesc };
+      updateData.description = trimmedDesc;
+    }
+
+    if (referenceNumber !== undefined && String(referenceNumber).trim() !== expense.referenceNumber) {
+      const trimmedRef = String(referenceNumber).trim();
+      changes.referenceNumber = { from: expense.referenceNumber, to: trimmedRef };
+      updateData.referenceNumber = trimmedRef;
+    }
+
+    if (date) {
+      const parsedDate = new Date(date);
+      if (!isNaN(parsedDate.getTime())) {
+        const newDateStr = parsedDate.toISOString().slice(0, 10);
+        if (newDateStr !== expense.dateString) {
+          changes.date = { from: expense.dateString, to: newDateStr };
+          updateData.date = parsedDate;
+          updateData.dateString = newDateStr;
+        }
+      }
+    }
+
+    if (req.file) {
+      const newUrl = `/uploads/expenses/${req.file.filename}`;
+      changes.receipt = { from: expense.receiptFileName || 'None', to: req.file.originalname };
+      updateData.receiptUrl = newUrl;
+      updateData.receiptFileName = req.file.originalname;
+    }
+
+    const currentUser = {
+      id: req.user.id || req.user._id,
+      name: req.user.name,
+      role: req.user.role
+    };
+
+    let resultRecord = expense;
+    if (Object.keys(changes).length > 0) {
+      const prevHistory = Array.isArray(expense.auditHistory) ? expense.auditHistory : [];
+      updateData.updatedBy = currentUser;
+      updateData.auditHistory = [
+        ...prevHistory,
+        {
+          action: 'UPDATE',
+          performedBy: currentUser,
+          timestamp: new Date().toISOString(),
+          changes,
+          notes: editReason?.trim() || 'Expense details updated'
+        }
+      ];
+
+      resultRecord = await prisma.expense.update({
+        where: { id: expense.id },
+        data: updateData
+      });
+    }
+
+    res.json({
+      success: true,
+      message: 'Expense updated successfully',
+      data: serializeExpense(resultRecord)
+    });
+  } catch (err) {
+    cleanupUploadedFile(req.file);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Soft delete with audit log
+router.delete('/:id', async (req, res) => {
+  try {
+    const schoolId = getSchoolId(req);
+    const expense = await findExpenseByAnyId(schoolId, req.params.id, { includeDeleted: false });
+
+    if (!expense) {
+      return res.status(404).json({ success: false, message: 'Expense not found' });
+    }
+
+    const currentUser = {
+      id: req.user.id || req.user._id,
+      name: req.user.name,
+      role: req.user.role
+    };
+
+    const prevHistory = Array.isArray(expense.auditHistory) ? expense.auditHistory : [];
+
+    await prisma.expense.update({
+      where: { id: expense.id },
+      data: {
+        isDeleted: true,
+        deletedAt: new Date(),
+        deletedBy: currentUser,
+        auditHistory: [
+          ...prevHistory,
+          {
+            action: 'DELETE',
+            performedBy: currentUser,
+            timestamp: new Date().toISOString(),
+            changes: { isDeleted: true },
+            notes: req.body?.reason?.trim() || 'Expense deleted'
+          }
+        ]
+      }
+    });
+
+    res.json({ success: true, message: `Expense ${expense.expenseNumber} deleted successfully` });
+  } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
 });

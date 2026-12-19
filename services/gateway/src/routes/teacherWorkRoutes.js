@@ -69,7 +69,7 @@ function isUserAdmin(user) {
  * Fetch dropdown metadata for Teacher form: classes, sections, subjects, assigned slots
  * ─────────────────────────────────────────────────────────────────────────────
  */
-router.get('/meta', protect, async (req, res) => {
+router.get('/meta', protect, allowTeacherAndAdmin, async (req, res) => {
   try {
     const teacher = await resolveTeacher(req.user);
     const isAdmin = isUserAdmin(req.user);
@@ -159,7 +159,7 @@ router.get('/meta', protect, async (req, res) => {
  * Create one or multiple daily work entries for the authenticated teacher
  * ─────────────────────────────────────────────────────────────────────────────
  */
-router.post('/', protect, async (req, res) => {
+router.post('/', protect, allowTeacherAndAdmin, async (req, res) => {
   try {
     const teacher = await resolveTeacher(req.user);
     const teacherName = teacher?.name || req.user.name || 'Faculty Member';
@@ -285,7 +285,7 @@ router.post('/', protect, async (req, res) => {
  * Teachers can only view their own reports!
  * ─────────────────────────────────────────────────────────────────────────────
  */
-router.get('/my-history', protect, async (req, res) => {
+router.get('/my-history', protect, allowTeacherAndAdmin, async (req, res) => {
   try {
     const teacher = await resolveTeacher(req.user);
     const teacherName = teacher?.name || req.user.name;
@@ -372,7 +372,7 @@ router.get('/my-history', protect, async (req, res) => {
  * Edit an existing daily work report (teachers can only edit their own reports)
  * ─────────────────────────────────────────────────────────────────────────────
  */
-router.put('/:id', protect, async (req, res) => {
+router.put('/:id', protect, allowTeacherAndAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const teacher = await resolveTeacher(req.user);
@@ -445,7 +445,7 @@ router.put('/:id', protect, async (req, res) => {
  * Delete a daily work report (only owner or admin)
  * ─────────────────────────────────────────────────────────────────────────────
  */
-router.delete('/:id', protect, async (req, res) => {
+router.delete('/:id', protect, allowTeacherAndAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const teacher = await resolveTeacher(req.user);

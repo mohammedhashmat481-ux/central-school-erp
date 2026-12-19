@@ -132,6 +132,9 @@ export const AuthProvider = ({ children }) => {
     if (tokenData.user?.role) {
       localStorage.setItem('user_role', tokenData.user.role);
     }
+    if (tokenData.user) {
+      setUser(tokenData.user);
+    }
     setIsAuthenticated(true);
     setIsFaceVerified(false);
   }, []);

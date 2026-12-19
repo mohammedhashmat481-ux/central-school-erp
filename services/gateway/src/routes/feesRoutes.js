@@ -1,7 +1,9 @@
 import express from 'express';
 import { feesStore } from '../db/feesStore.js';
 import { prisma } from '../db/prisma.js';
-import { protect, authorize } from '../middleware/authMiddleware.js';
+import { protect, authorize, hasRole } from '../middleware/authMiddleware.js';
+
+const requireFeesStaff = authorize('admin', 'principal', 'accountant', 'bursar', 'perm:fees_management');
 
 const router = express.Router();
 
@@ -31,7 +33,7 @@ function numberToIndianWords(num) {
 // -------------------------------------------------------------
 // 1. DASHBOARD & OVERVIEW
 // -------------------------------------------------------------
-router.get(['/dashboard', '/summary'], protect, async (req, res) => {
+router.get(['/dashboard', '/summary'], protect, requireFeesStaff, async (req, res) => {
   try {
     const year = req.query.academicYear || feesStore.data.settings.activeAcademicYear;
     const summary = await feesStore.getDashboardSummary(year);
@@ -44,7 +46,7 @@ router.get(['/dashboard', '/summary'], protect, async (req, res) => {
 // -------------------------------------------------------------
 // 2. FEE HEADS
 // -------------------------------------------------------------
-router.get('/heads', protect, (req, res) => {
+router.get('/heads', protect, requireFeesStaff, (req, res) => {
   try {
     res.json({ success: true, data: feesStore.data.heads });
   } catch (err) {
@@ -52,7 +54,7 @@ router.get('/heads', protect, (req, res) => {
   }
 });
 
-router.post('/heads', protect, (req, res) => {
+router.post('/heads', protect, requireFeesStaff, (req, res) => {
   try {
     const { name, shortCode, frequency, mandatory, appliesTo, reissuable, refundable, description, status } = req.body;
     if (!name || !name.trim()) {
@@ -109,7 +111,7 @@ router.post('/heads', protect, (req, res) => {
   }
 });
 
-router.put('/heads/:id', protect, (req, res) => {
+router.put('/heads/:id', protect, requireFeesStaff, (req, res) => {
   try {
     const head = feesStore.data.heads.find(h => h.id === req.params.id);
     if (!head) return res.status(404).json({ success: false, message: 'Fee head not found' });
@@ -163,7 +165,7 @@ router.put('/heads/:id', protect, (req, res) => {
   }
 });
 
-router.delete('/heads/:id', protect, (req, res) => {
+router.delete('/heads/:id', protect, requireFeesStaff, (req, res) => {
   try {
     const headIndex = feesStore.data.heads.findIndex(h => h.id === req.params.id);
     if (headIndex === -1) return res.status(404).json({ success: false, message: 'Fee head not found' });
@@ -199,7 +201,7 @@ router.delete('/heads/:id', protect, (req, res) => {
   }
 });
 
-router.patch('/heads/:id/toggle', protect, (req, res) => {
+router.patch('/heads/:id/toggle', protect, requireFeesStaff, (req, res) => {
   try {
     const head = feesStore.data.heads.find(h => h.id === req.params.id);
     if (!head) return res.status(404).json({ success: false, message: 'Fee head not found' });
@@ -214,7 +216,7 @@ router.patch('/heads/:id/toggle', protect, (req, res) => {
 // -------------------------------------------------------------
 // 3. QUOTA MASTER (Student Categories)
 // -------------------------------------------------------------
-router.get('/quotas', protect, async (req, res) => {
+router.get('/quotas', protect, requireFeesStaff, async (req, res) => {
   try {
     const students = await feesStore.getEnrichedStudents();
     const quotasWithCounts = feesStore.data.quotas.map(q => {
@@ -227,7 +229,7 @@ router.get('/quotas', protect, async (req, res) => {
   }
 });
 
-router.post('/quotas', protect, (req, res) => {
+router.post('/quotas', protect, requireFeesStaff, (req, res) => {
   try {
     const { name, description, concessionType, concessionValue, status } = req.body;
     if (!name || !name.trim()) return res.status(400).json({ success: false, message: 'Quota name is mandatory' });
@@ -254,7 +256,7 @@ router.post('/quotas', protect, (req, res) => {
   }
 });
 
-router.put('/quotas/:id', protect, (req, res) => {
+router.put('/quotas/:id', protect, requireFeesStaff, (req, res) => {
   try {
     const quota = feesStore.data.quotas.find(q => q.id === req.params.id);
     if (!quota) return res.status(404).json({ success: false, message: 'Quota not found' });
@@ -279,7 +281,7 @@ router.put('/quotas/:id', protect, (req, res) => {
   }
 });
 
-router.delete('/quotas/:id', protect, async (req, res) => {
+router.delete('/quotas/:id', protect, requireFeesStaff, async (req, res) => {
   try {
     const quota = feesStore.data.quotas.find(q => q.id === req.params.id);
     if (!quota) return res.status(404).json({ success: false, message: 'Quota not found' });
@@ -304,7 +306,7 @@ router.delete('/quotas/:id', protect, async (req, res) => {
 // -------------------------------------------------------------
 // 4. FEE STRUCTURE (Class + Quota Matrix Grid)
 // -------------------------------------------------------------
-router.get('/structures', protect, (req, res) => {
+router.get('/structures', protect, requireFeesStaff, (req, res) => {
   try {
     const year = req.query.academicYear || feesStore.data.settings.activeAcademicYear;
     const standard = req.query.standard || '10th';
@@ -413,7 +415,7 @@ router.get('/structures', protect, (req, res) => {
   }
 });
 
-router.post('/structures/bulk-save', protect, (req, res) => {
+router.post('/structures/bulk-save', protect, requireFeesStaff, (req, res) => {
   try {
     const { academicYear, standard, section, studentId, studentName, travellingDistance, quotaId, items, installments, installmentsEnabled } = req.body;
     if (!academicYear || !standard || !quotaId || !items) {
@@ -488,7 +490,7 @@ router.post('/structures/bulk-save', protect, (req, res) => {
   }
 });
 
-router.post('/structures/copy-class', protect, (req, res) => {
+router.post('/structures/copy-class', protect, requireFeesStaff, (req, res) => {
   try {
     const { academicYear, sourceStandard, targetStandards, quotaId } = req.body;
     if (!sourceStandard || !targetStandards || !Array.isArray(targetStandards)) {
@@ -520,7 +522,7 @@ router.post('/structures/copy-class', protect, (req, res) => {
   }
 });
 
-router.post('/structures/copy-quota', protect, (req, res) => {
+router.post('/structures/copy-quota', protect, requireFeesStaff, (req, res) => {
   try {
     const { academicYear, standard, sourceQuotaId, targetQuotaId } = req.body;
     const srcKey = `${academicYear}_${standard}_${sourceQuotaId}`;
@@ -545,7 +547,7 @@ router.post('/structures/copy-quota', protect, (req, res) => {
   }
 });
 
-router.post('/structures/copy-year', protect, (req, res) => {
+router.post('/structures/copy-year', protect, requireFeesStaff, (req, res) => {
   try {
     const { fromYear, toYear } = req.body;
     if (!fromYear || !toYear) return res.status(400).json({ success: false, message: 'Please specify fromYear and toYear' });
@@ -575,7 +577,7 @@ router.post('/structures/copy-year', protect, (req, res) => {
 // -------------------------------------------------------------
 // 5. ASSIGN QUOTA
 // -------------------------------------------------------------
-router.get('/assign-quota/students', protect, async (req, res) => {
+router.get('/assign-quota/students', protect, requireFeesStaff, async (req, res) => {
   try {
     const { standard, section, academicYear } = req.query;
     const students = await feesStore.getEnrichedStudents({ standard, section, academicYear });
@@ -585,7 +587,7 @@ router.get('/assign-quota/students', protect, async (req, res) => {
   }
 });
 
-router.post('/assign-quota/bulk-assign', protect, (req, res) => {
+router.post('/assign-quota/bulk-assign', protect, requireFeesStaff, (req, res) => {
   try {
     const { studentIds, targetQuotaId, notes, academicYear } = req.body;
     if (!studentIds || !Array.isArray(studentIds) || !targetQuotaId) {
@@ -626,7 +628,7 @@ router.post('/assign-quota/bulk-assign', protect, (req, res) => {
   }
 });
 
-router.get('/assign-quota/history', protect, (req, res) => {
+router.get('/assign-quota/history', protect, requireFeesStaff, (req, res) => {
   try {
     const logs = Array.isArray(feesStore.data.auditLogs) ? feesStore.data.auditLogs : [];
     const history = logs.filter(l => l.action === 'BULK_ASSIGN_QUOTA' || l.action === 'STUDENT_ADJUSTMENT');
@@ -639,7 +641,7 @@ router.get('/assign-quota/history', protect, (req, res) => {
 // -------------------------------------------------------------
 // 6. STUDENT FEE ADJUSTMENT
 // -------------------------------------------------------------
-router.get('/adjustments/:studentId', protect, async (req, res) => {
+router.get('/adjustments/:studentId', protect, requireFeesStaff, async (req, res) => {
   try {
     const sId = req.params.studentId;
     const year = req.query.academicYear || feesStore.data.settings.activeAcademicYear;
@@ -676,7 +678,7 @@ router.get('/adjustments/:studentId', protect, async (req, res) => {
   }
 });
 
-router.post('/adjustments/:studentId', protect, async (req, res) => {
+router.post('/adjustments/:studentId', protect, requireFeesStaff, async (req, res) => {
   try {
     const sId = req.params.studentId;
     const { academicYear, adjustmentType, headName, amountOrValue, reasonType, reasonText, approverName, newQuotaId } = req.body;
@@ -749,7 +751,7 @@ router.post('/adjustments/:studentId', protect, async (req, res) => {
 // -------------------------------------------------------------
 // 7. COLLECTION (Fast, Keyboard-Friendly)
 // -------------------------------------------------------------
-router.get('/collection/search-students', protect, async (req, res) => {
+router.get('/collection/search-students', protect, requireFeesStaff, async (req, res) => {
   try {
     const { query, standard, section, feeStatus } = req.query;
     let students = await feesStore.getEnrichedStudents({ standard, section });
@@ -788,10 +790,9 @@ router.get('/collection/student-details/:studentId', protect, async (req, res) =
     const student = students.find(s => s.id === sId || s.studentId === sId || s.userId === sId);
     if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
 
-    // Enforce Parent / Student Access Isolation
-    const userRole = (req.user?.role || '').toLowerCase();
+    // Enforce Access Isolation (non-finance roles can only view their own linked student)
     const userEmail = (req.user?.email || '').toLowerCase();
-    if (userRole === 'student' || userRole === 'parent') {
+    if (!hasRole(req.user, 'admin', 'principal', 'accountant', 'bursar', 'perm:fees_management')) {
       const isSelfOrChild =
         student.userId === req.user.id ||
         (student.email && student.email.toLowerCase() === userEmail) ||
@@ -896,7 +897,7 @@ router.get('/collection/student-details/:studentId', protect, async (req, res) =
   }
 });
 
-router.post('/collection/collect', protect, authorize('admin', 'principal', 'accountant', 'bursar'), async (req, res) => {
+router.post('/collection/collect', protect, requireFeesStaff, async (req, res) => {
   try {
     const {
       studentId,
@@ -1002,7 +1003,7 @@ router.post('/collection/collect', protect, authorize('admin', 'principal', 'acc
   }
 });
 
-router.post('/collection/student/:studentId/previous-balance', protect, async (req, res) => {
+router.post('/collection/student/:studentId/previous-balance', protect, requireFeesStaff, async (req, res) => {
   try {
     const sId = req.params.studentId;
     const { academicYear, amount, remarks, approverName } = req.body;
@@ -1063,7 +1064,7 @@ router.post('/collection/student/:studentId/previous-balance', protect, async (r
 // -------------------------------------------------------------
 // 8. RECEIPTS LEDGER & REPRINT / CANCEL
 // -------------------------------------------------------------
-router.get('/receipts', protect, (req, res) => {
+router.get('/receipts', protect, requireFeesStaff, (req, res) => {
   try {
     const { academicYear, search, standard, section, status, paymentMode, fromDate, toDate } = req.query;
     const yr = academicYear || feesStore.data.settings.activeAcademicYear;
@@ -1122,9 +1123,8 @@ router.get('/receipts/:id', protect, (req, res) => {
     const receipt = feesStore.data.receipts.find(r => r.id === req.params.id || r.receiptNumber === req.params.id);
     if (!receipt) return res.status(404).json({ success: false, message: 'Receipt not found' });
 
-    const userRole = (req.user?.role || '').toLowerCase();
     const userEmail = (req.user?.email || '').toLowerCase();
-    if (userRole === 'student' || userRole === 'parent') {
+    if (!hasRole(req.user, 'admin', 'principal', 'accountant', 'bursar', 'perm:fees_management')) {
       const isOwner =
         (receipt.parentEmail && receipt.parentEmail.toLowerCase() === userEmail) ||
         feesStore.data.students.some(s =>
@@ -1142,7 +1142,7 @@ router.get('/receipts/:id', protect, (req, res) => {
   }
 });
 
-router.post('/receipts/:id/cancel', protect, authorize('admin', 'principal', 'accountant', 'bursar'), (req, res) => {
+router.post('/receipts/:id/cancel', protect, requireFeesStaff, (req, res) => {
   try {
     const { cancelReason, supervisorApproval } = req.body;
     if (!cancelReason || !cancelReason.trim()) {
@@ -1177,7 +1177,7 @@ router.post('/receipts/:id/cancel', protect, authorize('admin', 'principal', 'ac
   }
 });
 
-router.put('/receipts/:id/remarks', protect, (req, res) => {
+router.put('/receipts/:id/remarks', protect, requireFeesStaff, (req, res) => {
   try {
     const { remarks } = req.body;
     const receipt = feesStore.data.receipts.find(r => r.id === req.params.id || r.receiptNumber === req.params.id);
@@ -1194,7 +1194,7 @@ router.put('/receipts/:id/remarks', protect, (req, res) => {
 // -------------------------------------------------------------
 // 9. REPORTS (All 11 Reports)
 // -------------------------------------------------------------
-router.get('/reports/:reportType', protect, async (req, res) => {
+router.get('/reports/:reportType', protect, requireFeesStaff, async (req, res) => {
   try {
     const { reportType } = req.params;
     const { academicYear, startDate, endDate, standard, quotaId, paymentMode } = req.query;
@@ -1503,7 +1503,7 @@ router.get('/reports/:reportType', protect, async (req, res) => {
 // -------------------------------------------------------------
 // 10. SETTINGS
 // -------------------------------------------------------------
-router.get('/settings', protect, (req, res) => {
+router.get('/settings', protect, requireFeesStaff, (req, res) => {
   try {
     res.json({ success: true, data: feesStore.data.settings });
   } catch (err) {
@@ -1511,7 +1511,7 @@ router.get('/settings', protect, (req, res) => {
   }
 });
 
-router.put('/settings', protect, (req, res) => {
+router.put('/settings', protect, authorize('admin', 'principal', 'perm:fees_management'), (req, res) => {
   try {
     const { activeAcademicYear, academicYears, receiptPrefix, nextReceiptNumber, lateFineRule, schoolDetails, paymentModes } = req.body;
 

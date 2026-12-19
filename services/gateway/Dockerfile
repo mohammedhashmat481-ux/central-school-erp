@@ -8,8 +8,8 @@ COPY package.json package-lock.json* ./
 RUN npm install
 
 COPY . .
-RUN npx prisma generate
+RUN npx prisma generate && mkdir -p /app/persistent-db /app/uploads
 
 EXPOSE 8000
 
-CMD ["node", "server.js"]
+CMD ["sh", "-c", "node scripts/initPersistentStorage.mjs && exec node server.js"]

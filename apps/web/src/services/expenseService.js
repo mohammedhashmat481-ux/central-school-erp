@@ -78,12 +78,63 @@ export const getCustomExpenseReport = async (params) => {
   return res.data;
 };
 
-export const getExcelExportUrl = (params = {}) => {
-  const query = new URLSearchParams(params).toString();
-  return `/api/expenses/export/excel${query ? `?${query}` : ''}`;
+async function downloadExpenseReportFile(endpoint, params = {}, fallbackFilename, mimeType) {
+  try {
+    const cleanParams = Object.fromEntries(
+      Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const response = await api.get(endpoint, {
+      params: cleanParams,
+      responseType: 'blob'
+    });
+
+    const disposition = response.headers?.['content-disposition'] || '';
+    const match = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+    const filename = match?.[1] ? decodeURIComponent(match[1]) : fallbackFilename;
+
+    const blob = new Blob([response.data], { type: mimeType });
+    const objectUrl = window.URL.createObjectURL(blob);
+    try {
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.setAttribute('download', filename);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } finally {
+      window.URL.revokeObjectURL(objectUrl);
+    }
+    return true;
+  } catch (err) {
+    if (err?.response?.data instanceof Blob) {
+      try {
+        const text = await err.response.data.text();
+        const parsed = JSON.parse(text);
+        if (parsed?.message) throw new Error(parsed.message);
+      } catch (inner) {
+        if (inner instanceof Error && inner.message && !inner.message.includes('JSON')) {
+          throw inner;
+        }
+      }
+    }
+    throw err;
+  }
+}
+
+export const downloadExpenseExcel = async (params = {}) => {
+  return downloadExpenseReportFile(
+    '/expenses/export/excel',
+    params,
+    `Expense_Report_${Date.now()}.xlsx`,
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
 };
 
-export const getPdfExportUrl = (params = {}) => {
-  const query = new URLSearchParams(params).toString();
-  return `/api/expenses/export/pdf${query ? `?${query}` : ''}`;
+export const downloadExpensePdf = async (params = {}) => {
+  return downloadExpenseReportFile(
+    '/expenses/export/pdf',
+    params,
+    `Expense_Report_${Date.now()}.pdf`,
+    'application/pdf'
+  );
 };

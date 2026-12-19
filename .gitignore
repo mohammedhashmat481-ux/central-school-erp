@@ -46,8 +46,18 @@ backend/data/
 services/gateway/uploads/resources/[0-9]*
 services/gateway/uploads/study-materials/*
 services/gateway/uploads/expenses/*
+services/gateway/uploads/online_exams/*
+services/gateway/uploads/employee_docs/*
+services/gateway/uploads/summary_tmp/*
+services/gateway/uploads/logos/[0-9]*
 services/gateway/uploads/question_papers/*
 services/gateway/uploads/avatars/*
+
+# Database dumps & backups
+*.dump
+*.dump.*
+*.bak
+backups/
 
 # Media & Demo Recordings
 *.png
@@ -62,3 +72,6 @@ demo_output/
 /master_fees_concat.txt
 
 
+
+# Runtime authentication state (token versions & one-time temp password flags)
+services/gateway/src/db/securityStateData.json*

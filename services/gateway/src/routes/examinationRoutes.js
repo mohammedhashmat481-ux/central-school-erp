@@ -120,48 +120,31 @@ router.get('/my-marks', protect, async (req, res) => {
 
     let targetStudentId = queryStudentId;
 
-    // If Student or Parent, enforce that they only view their corresponding student
+    // If Student or Parent (non-staff), enforce that they ONLY view their linked student
     if (userRole === 'student' || userRole === 'parent') {
       let studentRecord = null;
       if (queryStudentId) {
         studentRecord = await prisma.student.findFirst({
           where: {
-            id: queryStudentId,
-            OR: [
-              { userId: req.user.id },
-              { email: { equals: userEmail, mode: 'insensitive' } },
-              { parentEmail: { equals: userEmail, mode: 'insensitive' } }
-            ]
-          }
-        });
-        // If queryStudentId does not belong to this parent, ignore queryStudentId and fetch parent's own child
-        if (!studentRecord) {
-          studentRecord = await prisma.student.findFirst({
-            where: {
+            OR: [{ id: queryStudentId }, { studentId: queryStudentId }],
+            AND: [{
               OR: [
                 { userId: req.user.id },
-                { email: { equals: userEmail, mode: 'insensitive' } },
-                { parentEmail: { equals: userEmail, mode: 'insensitive' } }
+                ...(userEmail ? [{ email: { equals: userEmail, mode: 'insensitive' } }, { parentEmail: { equals: userEmail, mode: 'insensitive' } }] : [])
               ]
-            }
-          });
+            }]
+          }
+        });
+        if (!studentRecord) {
+          return res.status(403).json({ status: false, success: false, message: 'Access denied: You can only view examination results for your own linked student.' });
         }
       } else {
         studentRecord = await prisma.student.findFirst({
           where: {
             OR: [
               { userId: req.user.id },
-              { email: { equals: userEmail, mode: 'insensitive' } },
-              { parentEmail: { equals: userEmail, mode: 'insensitive' } }
+              ...(userEmail ? [{ email: { equals: userEmail, mode: 'insensitive' } }, { parentEmail: { equals: userEmail, mode: 'insensitive' } }] : [])
             ]
-          }
-        });
-      }
-
-      if (!studentRecord && req.user?.name) {
-        studentRecord = await prisma.student.findFirst({
-          where: {
-            parentName: { contains: req.user.name, mode: 'insensitive' }
           }
         });
       }
@@ -374,16 +357,22 @@ router.get('/my-marks', protect, async (req, res) => {
     const rankRemark = isGradeOnly ? 'Grade-Based Evaluation (Class ≤ 5)' : `Rank #${classRank} in Class`;
 
     const examsList = await Promise.all(rawExamsList.map(async (e) => {
+      const hasMarks = Array.isArray(e.subjects) && e.subjects.length > 0;
       const pct = e.totalMaxMarks > 0 ? Number(((e.totalMarks / e.totalMaxMarks) * 100).toFixed(1)) : 0;
-      const gInfo = await calculateGrade(pct);
+      const gInfo = hasMarks ? await calculateGrade(pct) : { grade: 'N/A', gradePoint: 0, remark: 'Marks not yet entered' };
       const exStats = perExamStatsMap[e.examNameId] || {};
+      const evaluationStatus = hasMarks ? 'EVALUATED' : 'NOT_EVALUATED';
+      const result = !hasMarks ? 'PENDING' : (e.isPassed ? 'PASS' : 'FAIL');
       return {
         ...e,
+        isPassed: hasMarks ? Boolean(e.isPassed) : false,
+        evaluationStatus,
+        result,
         percentage: pct,
         grade: gInfo.grade,
         gradePoint: gInfo.gradePoint,
         remark: gInfo.remark,
-        rank: isGradeOnly ? null : (exStats.rank || null),
+        rank: isGradeOnly || !hasMarks ? null : (exStats.rank || null),
         totalStudents: exStats.totalStudents || totalClassmates,
         classAveragePercent: exStats.classAveragePercent ?? pct
       };
@@ -418,20 +407,41 @@ router.get('/my-marks', protect, async (req, res) => {
         exams: examsList,
         onlineExams,
         cceGrades: formatLegacyId(cceGrades),
-        overallSummary: {
-          totalObtained: aggregateObtained,
-          totalMax: aggregateMax,
-          percentage: Number(overallPct.toFixed(1)),
-          grade: overallGradeInfo.grade,
-          gradePoint: overallGradeInfo.gradePoint,
-          remark: overallGradeInfo.remark,
-          rank: displayRank,
-          evaluationMode,
-          rankRemark,
-          totalStudents: totalClassmates,
-          totalExams: examsList.length,
-          finalResult: examsList.every(e => e.isPassed) ? 'PASS' : 'FAIL',
-        }
+        overallSummary: (() => {
+          const hasEvaluatedExams = examsList.some(e => e.evaluationStatus === 'EVALUATED');
+          if (!hasEvaluatedExams) {
+            return {
+              totalObtained: 0,
+              totalMax: 0,
+              percentage: 0,
+              grade: 'N/A',
+              gradePoint: 0,
+              remark: 'Marks not yet entered',
+              rank: null,
+              evaluationMode,
+              evaluationStatus: 'NOT_EVALUATED',
+              rankRemark: 'Not yet evaluated',
+              totalStudents: totalClassmates,
+              totalExams: examsList.length,
+              finalResult: 'PENDING',
+            };
+          }
+          return {
+            totalObtained: aggregateObtained,
+            totalMax: aggregateMax,
+            percentage: Number(overallPct.toFixed(1)),
+            grade: overallGradeInfo.grade,
+            gradePoint: overallGradeInfo.gradePoint,
+            remark: overallGradeInfo.remark,
+            rank: displayRank,
+            evaluationMode,
+            evaluationStatus: 'EVALUATED',
+            rankRemark,
+            totalStudents: totalClassmates,
+            totalExams: examsList.length,
+            finalResult: examsList.every(e => e.evaluationStatus === 'EVALUATED' && e.isPassed) ? 'PASS' : 'FAIL',
+          };
+        })()
       },
       marks: formatLegacyId(marks.map(m => ({
         id: m.id,
@@ -927,16 +937,16 @@ router.post('/marks/bulk', protect, async (req, res) => {
     const savedRecords = [];
     const errors = [];
 
-    // Pre-fetch missing student metadata in ONE batched query instead of N+1 findUnique inside loop
-    const missingStudentIds = [...new Set(
+    // Pre-fetch all referenced students in ONE batched query so unknown studentIds are rejected atomically before writes
+    const requestedStudentIds = [...new Set(
       marksList
-        .filter(item => item.studentId && (!item.studentName || !(standard || item.standard) || !(section || item.section) || !item.rollNumber))
         .map(item => item.studentId)
+        .filter(Boolean)
     )];
     const studentMap = new Map();
-    if (missingStudentIds.length > 0) {
+    if (requestedStudentIds.length > 0) {
       const studentRecs = await prisma.student.findMany({
-        where: { id: { in: missingStudentIds } },
+        where: { id: { in: requestedStudentIds } },
         select: { id: true, name: true, standard: true, section: true, rollNumber: true }
       });
       studentRecs.forEach(s => studentMap.set(s.id, s));
@@ -954,16 +964,21 @@ router.post('/marks/bulk', protect, async (req, res) => {
       const maxMarks = Number(item.maxMarks) || exam.examType?.fullMarks || 100;
       const minMarks = Number(item.minMarks) || exam.examType?.minPassMarks || 35;
 
-      if (!isAbsent && (marksObtained < 0 || marksObtained > maxMarks)) {
+      const studentRec = item.studentId ? studentMap.get(item.studentId) : null;
+      if (!studentRec) {
+        errors.push({ studentId: item.studentId || null, error: 'Referenced student record not found' });
+        continue;
+      }
+
+      if (!isAbsent && (Number.isNaN(marksObtained) || marksObtained < 0 || marksObtained > maxMarks)) {
         errors.push({ studentId: item.studentId, error: `Marks must be between 0 and ${maxMarks}` });
         continue;
       }
 
-      const studentRec = studentMap.get(item.studentId);
-      const studentName = item.studentName || studentRec?.name || 'Student';
-      const studentStd = standard || item.standard || studentRec?.standard || '10th';
-      const studentSec = section || item.section || studentRec?.section || 'A';
-      const rollNumber = item.rollNumber || studentRec?.rollNumber || '01';
+      const studentName = item.studentName || studentRec.name || 'Student';
+      const studentStd = standard || item.standard || studentRec.standard || '10th';
+      const studentSec = section || item.section || studentRec.section || 'A';
+      const rollNumber = item.rollNumber || studentRec.rollNumber || '01';
 
       const pct = maxMarks > 0 ? (marksObtained / maxMarks) * 100 : 0;
       const gradeInfo = await calculateGrade(pct);
@@ -1013,20 +1028,29 @@ router.post('/marks/bulk', protect, async (req, res) => {
       });
     }
 
-    // Execute upserts in concurrent batches of 25
-    const BATCH_SIZE = 25;
-    for (let i = 0; i < validUpserts.length; i += BATCH_SIZE) {
-      const batch = validUpserts.slice(i, i + BATCH_SIZE);
-      const results = await Promise.allSettled(
-        batch.map(entry => prisma.examMarks.upsert(entry.args))
-      );
-      results.forEach((resItem, idx) => {
-        if (resItem.status === 'fulfilled') {
-          savedRecords.push(resItem.value);
-        } else {
-          errors.push({ studentId: batch[idx].studentId, error: resItem.reason?.message || 'Upsert failed' });
-        }
+    // Reject entire batch atomically before writing if any entry failed validation
+    if (errors.length > 0) {
+      return res.status(400).json({
+        status: false,
+        message: errors[0].error || 'Validation failed for one or more marks entries; no marks were saved',
+        errors
       });
+    }
+
+    // Execute upserts atomically inside a single Prisma transaction
+    if (validUpserts.length > 0) {
+      const txSaved = await prisma.$transaction(
+        async (tx) => {
+          const out = [];
+          for (const entry of validUpserts) {
+            const upserted = await tx.examMarks.upsert(entry.args);
+            out.push(upserted);
+          }
+          return out;
+        },
+        { maxWait: 10000, timeout: 30000 }
+      );
+      savedRecords.push(...txSaved);
     }
 
     res.json({
@@ -1195,24 +1219,31 @@ router.get('/report-cards', async (req, res) => {
     // Group marks by student
     const studentReports = students.map(stu => {
       const stuMarks = marks.filter(m => m.studentId === stu.id);
+      const isEvaluated = stuMarks.length > 0;
       let totalObtained = 0;
       let totalMax = 0;
-      let allPassed = true;
+      let allPassed = isEvaluated;
 
       stuMarks.forEach(m => {
         if (!m.isAbsent) totalObtained += m.marksObtained;
         totalMax += m.maxMarks;
-        if (!m.isPassed) allPassed = false;
+        if (m.isAbsent || !m.isPassed) allPassed = false;
       });
 
-      const percentage = totalMax > 0 ? Number(((totalObtained / totalMax) * 100).toFixed(2)) : 0;
-      let calculatedGrade = 'F';
-      if (percentage >= 90) calculatedGrade = 'A+';
-      else if (percentage >= 80) calculatedGrade = 'A';
-      else if (percentage >= 70) calculatedGrade = 'B+';
-      else if (percentage >= 60) calculatedGrade = 'B';
-      else if (percentage >= 50) calculatedGrade = 'C';
-      else if (percentage >= 35) calculatedGrade = 'D';
+      const percentage = isEvaluated && totalMax > 0 ? Number(((totalObtained / totalMax) * 100).toFixed(2)) : 0;
+      let calculatedGrade = 'N/A';
+      if (isEvaluated) {
+        if (percentage >= 90) calculatedGrade = 'A+';
+        else if (percentage >= 80) calculatedGrade = 'A';
+        else if (percentage >= 70) calculatedGrade = 'B+';
+        else if (percentage >= 60) calculatedGrade = 'B';
+        else if (percentage >= 50) calculatedGrade = 'C';
+        else if (percentage >= 35) calculatedGrade = 'D';
+        else calculatedGrade = 'F';
+      }
+
+      const evaluationStatus = isEvaluated ? 'EVALUATED' : 'NOT_EVALUATED';
+      const result = !isEvaluated ? 'PENDING' : (allPassed ? 'PASS' : 'FAIL');
 
       const subjects = stuMarks.map(m => ({
         subject: m.subjectName,
@@ -1223,7 +1254,7 @@ router.get('/report-cards', async (req, res) => {
         isAbsent: m.isAbsent,
         grade: m.grade || 'A',
         gradePoint: m.gradePoint || 9,
-        result: m.isPassed ? 'PASS' : 'FAIL',
+        result: m.isAbsent ? 'ABSENT' : (m.isPassed ? 'PASS' : 'FAIL'),
         remarks: m.remarks,
         examName: m.examName?.name
       }));
@@ -1241,25 +1272,39 @@ router.get('/report-cards', async (req, res) => {
         totalMax,
         percentage,
         calculatedGrade,
-        result: allPassed ? 'PASS' : 'FAIL',
-        rank: 1, // Will be computed below
+        isEvaluated,
+        evaluationStatus,
+        result,
+        rank: null,
       };
     });
 
-    // Compute ranks or grade-only evaluation (Standard Competition Ranking with tied rank support)
-    studentReports.sort((a, b) => b.percentage - a.percentage);
+    // Rank evaluated students only (Standard Competition Ranking); un-evaluated stay PENDING at bottom
+    studentReports.sort((a, b) => {
+      if (a.isEvaluated !== b.isEvaluated) return a.isEvaluated ? -1 : 1;
+      return b.percentage - a.percentage;
+    });
     let currentRank = 1;
-    studentReports.forEach((rep, idx) => {
+    let evaluatedOrdinal = 0;
+    studentReports.forEach((rep) => {
       const isGradeOnly = isGradeOnlyStandard(rep.student?.class || rep.student?.standard);
+      if (!rep.isEvaluated) {
+        rep.rank = null;
+        rep.evaluationMode = isGradeOnly ? 'GRADE_ONLY' : 'RANK_AND_GRADE';
+        rep.rankRemark = 'Marks not yet entered';
+        return;
+      }
+      evaluatedOrdinal += 1;
       if (isGradeOnly) {
         rep.rank = null;
         rep.evaluationMode = 'GRADE_ONLY';
         rep.rankRemark = 'Grade-Based Evaluation (Class ≤ 5)';
       } else {
-        if (idx > 0 && rep.percentage === studentReports[idx - 1].percentage) {
+        const prev = evaluatedOrdinal > 1 ? studentReports[evaluatedOrdinal - 2] : null;
+        if (prev && rep.percentage === prev.percentage) {
           rep.rank = currentRank;
         } else {
-          currentRank = idx + 1;
+          currentRank = evaluatedOrdinal;
           rep.rank = currentRank;
         }
         rep.evaluationMode = 'RANK_AND_GRADE';

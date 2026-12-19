@@ -1171,4 +1171,60 @@ model ParentNoticeRead {
   @@index([noticeId])
 }
 
+model ExpenseCategory {
+  id             String    @id @default(uuid())
+  legacyMongoId  String?   @unique
+  schoolId       String    @default("default_school")
+  name           String
+  nameNormalized String
+  description    String    @default("")
+  color          String    @default("#3B82F6")
+  isActive       Boolean   @default(true)
+  isDefault      Boolean   @default(false)
+  createdBy      Json?
+  updatedBy      Json?
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+
+  expenses       Expense[]
+
+  @@unique([schoolId, nameNormalized])
+  @@index([schoolId, isActive])
+}
+
+model Expense {
+  id              String           @id @default(uuid())
+  legacyMongoId   String?          @unique
+  schoolId        String           @default("default_school")
+  expenseNumber   String
+  date            DateTime         @db.Timestamptz(3)
+  dateString      String
+  category        String
+  categoryId      String?
+  categoryRel     ExpenseCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  amount          Decimal          @db.Decimal(14, 2)
+  amountPaise     BigInt
+  paidTo          String
+  paymentMethod   String           @default("Cash")
+  description     String           @default("")
+  referenceNumber String           @default("")
+  receiptUrl      String           @default("")
+  receiptFileName String           @default("")
+  academicYear    String           @default("2026-2027")
+  createdBy       Json?
+  updatedBy       Json?
+  isDeleted       Boolean          @default(false)
+  deletedAt       DateTime?        @db.Timestamptz(3)
+  deletedBy       Json?
+  auditHistory    Json             @default("[]")
+  createdAt       DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @db.Timestamptz(3)
+
+  @@unique([schoolId, expenseNumber])
+  @@index([schoolId, isDeleted, date(sort: Desc)])
+  @@index([schoolId, isDeleted, dateString])
+  @@index([schoolId, isDeleted, category])
+  @@index([schoolId, isDeleted, paymentMethod])
+}
+
 

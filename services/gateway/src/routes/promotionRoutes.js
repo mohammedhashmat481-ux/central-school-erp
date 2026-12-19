@@ -1,12 +1,14 @@
 import express from 'express';
 import { promotionStore } from '../db/promotionStore.js';
 import { prisma } from '../db/prisma.js';
-import { protect, authorize } from '../middleware/authMiddleware.js';
+import { protect, authorize, hasRole } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
 
+const requirePromotionAccess = authorize('admin', 'principal', 'perm:student_promotion');
+
 // GET /api/promotion/settings
-router.get('/settings', protect, (req, res) => {
+router.get('/settings', protect, requirePromotionAccess, (req, res) => {
   try {
     res.json({
       success: true,
@@ -18,7 +20,7 @@ router.get('/settings', protect, (req, res) => {
 });
 
 // GET /api/promotion/class-summary
-router.get('/class-summary', protect, async (req, res) => {
+router.get('/class-summary', protect, requirePromotionAccess, async (req, res) => {
   try {
     const { fromAcademicYear, toAcademicYear } = req.query;
     const summary = await promotionStore.getClassSummary(fromAcademicYear, toAcademicYear);
@@ -29,7 +31,7 @@ router.get('/class-summary', protect, async (req, res) => {
 });
 
 // GET /api/promotion/students
-router.get('/students', protect, async (req, res) => {
+router.get('/students', protect, requirePromotionAccess, async (req, res) => {
   try {
     const { academicYear, nextAcademicYear, standard, section, status, search } = req.query;
     const students = await promotionStore.getStudentsForPromotion({
@@ -47,7 +49,7 @@ router.get('/students', protect, async (req, res) => {
 });
 
 // POST /api/promotion/preview
-router.post('/preview', protect, async (req, res) => {
+router.post('/preview', protect, requirePromotionAccess, async (req, res) => {
   try {
     const previewData = await promotionStore.previewPromotion(req.body);
     res.json({ success: true, data: previewData });
@@ -57,7 +59,7 @@ router.post('/preview', protect, async (req, res) => {
 });
 
 // POST /api/promotion/execute
-router.post('/execute', protect, async (req, res) => {
+router.post('/execute', protect, requirePromotionAccess, async (req, res) => {
   try {
     const adminUser = req.user?.name || 'Administrator';
     const result = await promotionStore.executePromotion(req.body, adminUser);
@@ -68,7 +70,7 @@ router.post('/execute', protect, async (req, res) => {
 });
 
 // GET /api/promotion/history
-router.get('/history', protect, (req, res) => {
+router.get('/history', protect, requirePromotionAccess, (req, res) => {
   try {
     res.json({
       success: true,
@@ -80,7 +82,7 @@ router.get('/history', protect, (req, res) => {
 });
 
 // GET /api/promotion/history/:batchId
-router.get('/history/:batchId', protect, (req, res) => {
+router.get('/history/:batchId', protect, requirePromotionAccess, (req, res) => {
   try {
     const batch = promotionStore.data.auditLogs.find(b => b.id === req.params.batchId);
     if (!batch) return res.status(404).json({ success: false, message: 'Batch not found' });
@@ -99,6 +101,16 @@ router.get('/student-history/:studentId', protect, async (req, res) => {
     });
     if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
 
+    if (!hasRole(req.user, 'admin', 'principal', 'teacher', 'perm:student_promotion')) {
+      const userEmail = (req.user.email || '').toLowerCase().trim();
+      const ownsStudent =
+        (student.userId && student.userId === req.user.id) ||
+        (userEmail && ((student.email || '').toLowerCase().trim() === userEmail || (student.parentEmail || '').toLowerCase().trim() === userEmail));
+      if (!ownsStudent) {
+        return res.status(403).json({ success: false, message: 'Access denied for this student record' });
+      }
+    }
+
     const history = promotionStore.getStudentHistory(student.id);
     res.json({
       success: true,
@@ -113,7 +125,7 @@ router.get('/student-history/:studentId', protect, async (req, res) => {
 });
 
 // GET /api/promotion/alumni
-router.get('/alumni', protect, (req, res) => {
+router.get('/alumni', protect, requirePromotionAccess, (req, res) => {
   try {
     const { search, academicYearCompleted, lastStudiedClass } = req.query;
     const records = promotionStore.getAlumniRecords({
@@ -128,7 +140,7 @@ router.get('/alumni', protect, (req, res) => {
 });
 
 // POST /api/promotion/alumni/:id/update
-router.post('/alumni/:id/update', protect, (req, res) => {
+router.post('/alumni/:id/update', protect, requirePromotionAccess, (req, res) => {
   try {
     const record = promotionStore.data.alumniRecords.find(a => a.id === req.params.id || a.studentId === req.params.id);
     if (!record) return res.status(404).json({ success: false, message: 'Alumni record not found' });

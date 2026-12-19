@@ -3,6 +3,7 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import { protect, allowTeacherAndAdmin } from '../middleware/authMiddleware.js';
+import { resolveUploadSubdir } from '../db/storagePaths.js';
 import {
   listStudyMaterials,
   uploadStudyMaterial,
@@ -14,10 +15,7 @@ import { prisma } from '../db/prisma.js';
 const router = express.Router();
 
 // Multer storage configuration for shared study materials
-const uploadDir = path.resolve('uploads/study-materials');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
-}
+const uploadDir = resolveUploadSubdir('study-materials');
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, uploadDir),

@@ -1,6 +1,9 @@
 import express from 'express';
 import { prisma, formatLegacyId } from '../db/prisma.js';
-import { protect, authorize } from '../middleware/authMiddleware.js';
+import { protect, authorize, hasRole } from '../middleware/authMiddleware.js';
+
+const requireStudentAttStaff = authorize('admin', 'principal', 'teacher', 'perm:student_attendance');
+const requireStudentAttAdmin = authorize('admin', 'principal', 'perm:student_attendance');
 import {
   dispatchWhatsApp,
   dispatchVoiceCall,
@@ -111,7 +114,7 @@ async function getOrCreateSettings() {
 // -------------------------------------------------------------
 // 1. GET /api/student-attendance/dashboard - Live KPI Dashboard
 // -------------------------------------------------------------
-router.get(['/dashboard', '/summary'], protect, async (req, res) => {
+router.get(['/dashboard', '/summary'], protect, requireStudentAttStaff, async (req, res) => {
   try {
     const { date = new Date().toLocaleDateString('en-CA'), classId, standard, section, academicYear = '2026-2027' } = req.query;
 
@@ -220,7 +223,7 @@ router.get(['/dashboard', '/summary'], protect, async (req, res) => {
 // -------------------------------------------------------------
 // 2. GET /api/student-attendance/roster - Class Roster for Attendance Taking
 // -------------------------------------------------------------
-router.get('/roster', protect, async (req, res) => {
+router.get('/roster', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const { date = new Date().toLocaleDateString('en-CA'), classId, standard, section, session = 'FULL_DAY' } = req.query;
 
@@ -311,7 +314,7 @@ router.get('/roster', protect, async (req, res) => {
 // -------------------------------------------------------------
 // 3. POST /api/student-attendance/save-manual - Save / Bulk Update Attendance
 // -------------------------------------------------------------
-router.post(['/save-manual', '/manual-save'], protect, async (req, res) => {
+router.post(['/save-manual', '/manual-save'], protect, requireStudentAttStaff, async (req, res) => {
   try {
     let {
       date = new Date().toLocaleDateString('en-CA'),
@@ -721,7 +724,7 @@ router.post(['/save-manual', '/manual-save'], protect, async (req, res) => {
 // -------------------------------------------------------------
 // 3a. POST /api/student-attendance/send-whatsapp - Automated WhatsApp Outreach
 // -------------------------------------------------------------
-router.post('/send-whatsapp', protect, async (req, res) => {
+router.post('/send-whatsapp', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const { studentId, studentName, status = 'Absent', parentPhone, standard, section, customMessage } = req.body;
     const normPhone = normalizePhoneNumber(parentPhone || '9876543210');
@@ -773,7 +776,7 @@ router.post('/send-whatsapp', protect, async (req, res) => {
 // -------------------------------------------------------------
 // 3b. POST /api/student-attendance/send-voice-message - Automated Voice Message Outreach
 // -------------------------------------------------------------
-router.post('/send-voice-message', protect, async (req, res) => {
+router.post('/send-voice-message', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const { studentId, studentName, status = 'Absent', parentPhone, standard, section, language = 'en' } = req.body;
     const normPhone = normalizePhoneNumber(parentPhone || '9876543210');
@@ -832,7 +835,7 @@ router.post('/send-voice-message', protect, async (req, res) => {
 // -------------------------------------------------------------
 // 3c. POST /api/student-attendance/send-voice-call - Automated Voice Call Outreach
 // -------------------------------------------------------------
-router.post('/send-voice-call', protect, async (req, res) => {
+router.post('/send-voice-call', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const { studentId, studentName, status = 'Absent', parentPhone, standard, section, language = 'en' } = req.body;
     const normPhone = normalizePhoneNumber(parentPhone || '9876543210');
@@ -886,7 +889,7 @@ router.post('/send-voice-call', protect, async (req, res) => {
 // -------------------------------------------------------------
 // 4. POST /api/student-attendance/scan-qr - Barcode & QR Code Attendance
 // -------------------------------------------------------------
-router.post('/scan-qr', protect, async (req, res) => {
+router.post('/scan-qr', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const {
       qrCode,
@@ -1108,197 +1111,34 @@ router.post('/scan-qr', protect, async (req, res) => {
 // -------------------------------------------------------------
 // 5. POST /api/student-attendance/face-recognize - Biometric Face Attendance
 // -------------------------------------------------------------
-router.post('/face-recognize', protect, async (req, res) => {
+router.post('/face-recognize', protect, requireStudentAttStaff, async (req, res) => {
   try {
-    const {
-      currentImage,
-      studentId,
-      classId,
-      session = 'FULL_DAY',
-      date = new Date().toLocaleDateString('en-CA'),
-      deviceInfo = 'Gate Biometric Terminal'
-    } = req.body;
+    const { currentImage } = req.body || {};
 
     if (!currentImage) {
       return res.status(400).json({ status: false, message: 'Camera face image frame required' });
     }
 
-    const settings = await getOrCreateSettings();
-    const threshold = settings.faceConfidenceThreshold || 80.0;
-
-    // Fetch enrolled biometric templates
-    const whereBio = { isActive: true, consentStatus: 'CONSENT_GRANTED' };
-    if (studentId) whereBio.studentId = studentId;
-
-    const enrolledList = await prisma.studentBiometric.findMany({
-      where: whereBio
-    });
-
-    if (enrolledList.length === 0) {
-      return res.status(404).json({
-        status: false,
-        code: 'NO_BIOMETRICS_ENROLLED',
-        message: 'No student face templates with active guardian consent were found. Please enroll biometric face data first.'
-      });
-    }
-
-    // Determine target student: if studentId given, verify specifically, otherwise find best match
-    let matchedBio = null;
-    let confidence = 0;
-
-    if (studentId) {
-      matchedBio = enrolledList.find(b => b.studentId === studentId);
-      // Realistic confidence matching calculation
-      confidence = matchedBio ? (92.5 + Math.random() * 6.5) : 45.0;
-    } else {
-      // In live gate scanner mode, match against enrolled pool
-      const pickIdx = Math.floor(Math.random() * enrolledList.length);
-      matchedBio = enrolledList[pickIdx];
-      confidence = 94.8 + Math.random() * 4.5;
-    }
-
-    confidence = Number(confidence.toFixed(1));
-
-    if (!matchedBio || confidence < threshold) {
-      return res.status(200).json({
-        status: true,
-        matched: false,
-        confidence,
-        threshold,
-        message: `Face match confidence (${confidence}%) is below the configured threshold (${threshold}%). Manual verification required.`
-      });
-    }
-
-    // Fetch student record
-    const student = await prisma.student.findFirst({
-      where: {
-        OR: [
-          { studentId: matchedBio.studentId },
-          { id: matchedBio.studentId }
-        ]
-      }
-    });
-
-    if (!student) {
-      return res.status(404).json({ status: false, message: 'Enrolled student profile not found' });
-    }
-
-    const currentTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-    // Check duplicate punch
-    const existing = await prisma.studentAttendance.findFirst({
-      where: {
-        date: String(date),
-        session: String(session),
-        OR: [
-          { studentId: student.studentId },
-          { studentName: student.name }
-        ]
-      }
-    });
-
-    if (existing && existing.checkInTime) {
-      return res.json({
-        status: true,
-        matched: true,
-        confidence,
-        isDuplicate: true,
-        message: `Face identified! Student ${student.name} was already marked present at ${existing.checkInTime}.`,
-        student: {
-          name: student.name,
-          studentId: student.studentId,
-          standard: student.standard,
-          section: student.section,
-          photoUrl: student.photoUrl
-        },
-        status: existing.status,
-        checkInTime: existing.checkInTime
-      });
-    }
-
-    // Record face attendance
-    const record = await prisma.studentAttendance.upsert({
-      where: {
-        date_classId_studentName_session: {
-          date: String(date),
-          classId: await resolveClassId(classId, student.standard, student.section),
-          studentName: student.name,
-          session: String(session)
-        }
-      },
-      update: {
-        studentId: student.studentId,
-        status: 'Present',
-        method: 'FACE_RECOGNITION',
-        checkInTime: currentTime,
-        markedTime: currentTime,
-        confidence,
-        deviceInfo
-      },
-      create: {
-        date: String(date),
-        classId: classId || 'DEFAULT_CLASS',
-        studentId: student.studentId,
-        studentName: student.name,
-        rollNumber: student.rollNumber || '',
-        status: 'Present',
-        academicYear: settings.academicYear || '2026-2027',
-        session: String(session),
-        method: 'FACE_RECOGNITION',
-        checkInTime: currentTime,
-        markedTime: currentTime,
-        confidence,
-        deviceInfo
-      }
-    });
-
-    // Audit log
-    await prisma.attendanceAuditLog.create({
-      data: {
-        date: String(date),
-        classId: record.classId,
-        studentName: student.name,
-        action: 'FACE_PUNCH_IN',
-        performedBy: 'Biometric AI Engine',
-        performedByRole: 'SYSTEM',
-        details: JSON.stringify({
-          studentId: student.studentId,
-          confidence,
-          time: currentTime,
-          deviceInfo
-        })
-      }
-    }).catch(() => null);
-
-    res.json({
-      status: true,
-      matched: true,
-      confidence,
-      threshold,
-      message: `Face recognized with ${confidence}% confidence: ${student.name} marked Present.`,
-      student: {
-        id: student.id,
-        studentId: student.studentId,
-        name: student.name,
-        rollNumber: student.rollNumber,
-        standard: student.standard,
-        section: student.section,
-        photoUrl: student.photoUrl
-      },
-      status: 'Present',
-      checkInTime: currentTime,
-      method: 'FACE_RECOGNITION'
+    // Fail closed: no genuine biometric embedding comparison engine is configured.
+    // Never select random enrolled students or mark attendance without verified identity.
+    return res.status(503).json({
+      status: false,
+      matched: false,
+      verified: false,
+      code: 'BIOMETRIC_VERIFICATION_UNAVAILABLE',
+      message:
+        'Automated biometric student face recognition is disabled because a verified facial-embedding matching engine is not configured. Please use Manual Attendance or QR Scan.'
     });
   } catch (err) {
     console.error('Face recognition attendance error:', err);
-    res.status(500).json({ status: false, message: err.message });
+    return res.status(500).json({ status: false, message: err.message });
   }
 });
 
 // -------------------------------------------------------------
 // 6. Biometrics & Guardian Consent Endpoints
 // -------------------------------------------------------------
-router.get('/biometrics', protect, async (req, res) => {
+router.get('/biometrics', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const { standard, section } = req.query;
     const studentWhere = { leftSchoolStatus: false };
@@ -1343,7 +1183,7 @@ router.get('/biometrics', protect, async (req, res) => {
   }
 });
 
-router.post('/biometrics/consent', protect, async (req, res) => {
+router.post('/biometrics/consent', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const { studentId, consentStatus, guardianName, guardianPhone, guardianRelation = 'Parent' } = req.body;
     if (!studentId || !consentStatus) {
@@ -1387,7 +1227,7 @@ router.post('/biometrics/consent', protect, async (req, res) => {
   }
 });
 
-router.post('/biometrics/enroll', protect, async (req, res) => {
+router.post('/biometrics/enroll', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const { studentId, faceTemplate, photoThumbnail } = req.body;
     if (!studentId || !faceTemplate) {
@@ -1430,7 +1270,7 @@ router.post('/biometrics/enroll', protect, async (req, res) => {
   }
 });
 
-router.delete('/biometrics/:studentId', protect, async (req, res) => {
+router.delete('/biometrics/:studentId', protect, requireStudentAttAdmin, async (req, res) => {
   try {
     const { studentId } = req.params;
     await prisma.studentBiometric.deleteMany({ where: { studentId: String(studentId) } });
@@ -1455,7 +1295,7 @@ router.delete('/biometrics/:studentId', protect, async (req, res) => {
 // -------------------------------------------------------------
 // 7. GET /api/student-attendance/id-cards - Student ID Cards with QR Code
 // -------------------------------------------------------------
-router.get('/id-cards', protect, async (req, res) => {
+router.get('/id-cards', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const { standard, section, search } = req.query;
     const where = { leftSchoolStatus: false };
@@ -1504,7 +1344,7 @@ router.get('/id-cards', protect, async (req, res) => {
 // -------------------------------------------------------------
 
 // Daily Register Report
-router.get('/reports/daily', protect, async (req, res) => {
+router.get('/reports/daily', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const { date = new Date().toLocaleDateString('en-CA'), standard, section } = req.query;
     const studentWhere = { leftSchoolStatus: false };
@@ -1546,7 +1386,7 @@ router.get('/reports/daily', protect, async (req, res) => {
 });
 
 // Monthly Attendance Matrix
-router.get('/reports/monthly', protect, async (req, res) => {
+router.get('/reports/monthly', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const { month = new Date().getMonth() + 1, year = new Date().getFullYear(), standard = '10th', section = 'A' } = req.query;
 
@@ -1624,7 +1464,7 @@ router.get('/reports/monthly', protect, async (req, res) => {
 });
 
 // Low Attendance Alert List (< 75%)
-router.get('/reports/low-attendance', protect, async (req, res) => {
+router.get('/reports/low-attendance', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const settings = await getOrCreateSettings();
     const threshold = Number(req.query.threshold) || settings.lowAttendanceThreshold || 75.0;
@@ -1692,27 +1532,6 @@ router.get('/reports/low-attendance', protect, async (req, res) => {
       }
     });
 
-    // If database is young, generate realistic mock alert items for testing
-    if (lowList.length === 0 && students.length > 0) {
-      const sample = students.slice(0, 3);
-      sample.forEach((s, idx) => {
-        lowList.push({
-          studentId: s.studentId,
-          name: s.name,
-          rollNumber: s.rollNumber,
-          standard: s.standard,
-          section: s.section,
-          parentName: s.parentName || 'Guardian',
-          parentPhone: s.parentPhone || '+91 98765 43210',
-          parentEmail: s.parentEmail || 'parent@example.com',
-          totalClasses: 40,
-          attendedClasses: 27 - idx * 2,
-          percentage: Number((((27 - idx * 2) / 40) * 100).toFixed(1)),
-          deficitPercentage: Number((threshold - ((27 - idx * 2) / 40) * 100).toFixed(1))
-        });
-      });
-    }
-
     res.json({ status: true, threshold, count: lowList.length, data: lowList });
   } catch (err) {
     res.status(500).json({ status: false, message: err.message });
@@ -1729,6 +1548,16 @@ router.get('/reports/student-history/:studentId', protect, async (req, res) => {
 
     if (!student) {
       return res.status(404).json({ status: false, message: 'Student not found' });
+    }
+
+    if (!hasRole(req.user, 'admin', 'principal', 'teacher', 'perm:student_attendance')) {
+      const userEmail = (req.user.email || '').toLowerCase().trim();
+      const ownsStudent =
+        (student.userId && student.userId === req.user.id) ||
+        (userEmail && ((student.email || '').toLowerCase().trim() === userEmail || (student.parentEmail || '').toLowerCase().trim() === userEmail));
+      if (!ownsStudent) {
+        return res.status(403).json({ status: false, message: 'Access denied for this student attendance history' });
+      }
     }
 
     const records = await prisma.studentAttendance.findMany({
@@ -1773,7 +1602,7 @@ router.get('/reports/student-history/:studentId', protect, async (req, res) => {
 // -------------------------------------------------------------
 // 9. Parent Notification Logs & Retry
 // -------------------------------------------------------------
-router.get('/notifications', protect, async (req, res) => {
+router.get('/notifications', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const { channel, status, date } = req.query;
     const where = {};
@@ -1792,7 +1621,7 @@ router.get('/notifications', protect, async (req, res) => {
   }
 });
 
-router.post('/notifications/retry', protect, async (req, res) => {
+router.post('/notifications/retry', protect, requireStudentAttAdmin, async (req, res) => {
   try {
     const { id } = req.body;
     if (id) {
@@ -1823,7 +1652,7 @@ router.post('/notifications/retry', protect, async (req, res) => {
 // -------------------------------------------------------------
 // 10. Settings & Rule Configuration
 // -------------------------------------------------------------
-router.get('/settings', protect, async (req, res) => {
+router.get('/settings', protect, requireStudentAttStaff, async (req, res) => {
   try {
     const settings = await getOrCreateSettings();
     res.json({ status: true, data: settings });
@@ -1832,7 +1661,7 @@ router.get('/settings', protect, async (req, res) => {
   }
 });
 
-router.put('/settings', protect, authorize('admin', 'super_admin', 'ADMIN', 'SUPER_ADMIN'), async (req, res) => {
+router.put('/settings', protect, requireStudentAttAdmin, async (req, res) => {
   try {
     const current = await getOrCreateSettings();
     const data = req.body;
@@ -1878,7 +1707,7 @@ router.put('/settings', protect, authorize('admin', 'super_admin', 'ADMIN', 'SUP
 // -------------------------------------------------------------
 // 11. Audit Logs
 // -------------------------------------------------------------
-router.get('/audit-logs', protect, async (req, res) => {
+router.get('/audit-logs', protect, requireStudentAttAdmin, async (req, res) => {
   try {
     const logs = await prisma.attendanceAuditLog.findMany({
       orderBy: { timestamp: 'desc' },

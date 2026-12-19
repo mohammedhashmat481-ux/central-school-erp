@@ -1852,6 +1852,8 @@ const ExaminationPage = () => {
                         totalMax: selectedStudentCard.totalMax,
                         percentage: selectedStudentCard.percentage,
                         calculatedGrade: selectedStudentCard.calculatedGrade,
+                        result: selectedStudentCard.result,
+                        evaluationStatus: selectedStudentCard.evaluationStatus,
                         rankRemark: selectedStudentCard.rankRemark
                       }}
                     />
@@ -1910,7 +1912,7 @@ const ExaminationPage = () => {
                         {reportCards.length === 0 && <option value="">No students in {entryClass}-{entrySection}</option>}
                         {reportCards.map(rc => (
                           <option key={rc.student.id} value={rc.student.id}>
-                            {rc.student.name} (Roll #{rc.student.rollNo}) — Grade {rc.calculatedGrade} ({rc.percentage}%)
+                            {rc.student.name} (Roll #{rc.student.rollNo}) — {rc.result === 'PENDING' || rc.evaluationStatus === 'NOT_EVALUATED' ? 'Pending Evaluation' : `Grade ${rc.calculatedGrade} (${rc.percentage}%)`}
                           </option>
                         ))}
                       </select>
@@ -1959,6 +1961,17 @@ const ExaminationPage = () => {
                           <span className="px-3 py-1 bg-amber-500/20 text-amber-300 rounded-lg text-xs font-bold border border-amber-500/30">
                             Grade: {selectedStudentCard.calculatedGrade}
                           </span>
+                          <span className={`px-3 py-1 rounded-lg text-xs font-black border ${
+                            selectedStudentCard.result === 'PASS'
+                              ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                              : selectedStudentCard.result === 'PENDING' || selectedStudentCard.evaluationStatus === 'NOT_EVALUATED'
+                                ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                                : 'bg-rose-500/20 text-rose-200 border-rose-400/40'
+                          }`}>
+                            {selectedStudentCard.result === 'PENDING' || selectedStudentCard.evaluationStatus === 'NOT_EVALUATED'
+                              ? 'NOT EVALUATED (PENDING)'
+                              : selectedStudentCard.result}
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -1987,7 +2000,11 @@ const ExaminationPage = () => {
                               <td className="p-3 text-center font-black text-indigo-700">{s.grade}</td>
                               <td className="p-3 text-center">
                                 <span className={`px-2 py-0.5 rounded text-[10px] font-black ${
-                                  s.result === 'PASS' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                                  s.result === 'PASS'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : s.result === 'PENDING' || s.result === 'NOT EVALUATED'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-rose-100 text-rose-800'
                                 }`}>
                                   {s.result}
                                 </span>
@@ -2281,19 +2298,19 @@ const ExaminationPage = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div className="p-5 rounded-2xl bg-blue-50/60 border border-blue-100 space-y-2">
                     <span className="text-[11px] font-black text-blue-900 uppercase">Class Average</span>
-                    <div className="text-2xl font-black text-slate-900">{analyticsData?.classAverage || '88.4%'}</div>
+                    <div className="text-2xl font-black text-slate-900">{analyticsData?.averageMarks != null ? analyticsData.averageMarks : (analyticsData?.classAverage || '0')}</div>
                     <p className="text-xs text-slate-500 font-semibold">Across all enrolled subjects</p>
                   </div>
 
                   <div className="p-5 rounded-2xl bg-emerald-50/60 border border-emerald-100 space-y-2">
                     <span className="text-[11px] font-black text-emerald-900 uppercase">Overall Pass Rate</span>
-                    <div className="text-2xl font-black text-emerald-700">{analyticsData?.passRate || '100%'}</div>
+                    <div className="text-2xl font-black text-emerald-700">{analyticsData?.passPercentage != null ? `${analyticsData.passPercentage}%` : (analyticsData?.passRate || '0%')}</div>
                     <p className="text-xs text-slate-500 font-semibold">Students meeting pass threshold</p>
                   </div>
 
                   <div className="p-5 rounded-2xl bg-purple-50/60 border border-purple-100 space-y-2">
                     <span className="text-[11px] font-black text-purple-900 uppercase">Highest Marks</span>
-                    <div className="text-2xl font-black text-purple-800">{analyticsData?.highestMarks || '95%'}</div>
+                    <div className="text-2xl font-black text-purple-800">{analyticsData?.highestMarks != null ? analyticsData.highestMarks : '0'}</div>
                     <p className="text-xs text-slate-500 font-semibold">Top score in Class 5-A</p>
                   </div>
 

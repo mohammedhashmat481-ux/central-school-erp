@@ -1,11 +1,8 @@
 import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { prisma } from './prisma.js';
+import { resolveJsonStoreFile } from './storagePaths.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const DATA_FILE = path.join(__dirname, 'feesData.json');
+const DATA_FILE = resolveJsonStoreFile('feesData.json');
 
 // Default initial state for Fees Module
 const DEFAULT_FEES_STATE = {
@@ -429,7 +426,12 @@ class FeesStore {
 
     return dbStudents.map(s => {
       const quotaRecord = this.data.studentQuotas[s.id] || { quotaId: 'q-general', assignedBy: 'System' };
-      const quotaObj = this.data.quotas.find(q => q.id === quotaRecord.quotaId) || this.data.quotas[0];
+      const quotaObj = this.data.quotas.find(q => q.id === quotaRecord.quotaId) || this.data.quotas[0] || {
+        id: 'q-general',
+        name: 'General',
+        concessionType: 'none',
+        concessionValue: 0
+      };
       const structureKey = `${year}_${s.standard}_${quotaObj.id}`;
       const structure = this.data.structures[structureKey] || this.data.structures[`${year}_${s.standard}_q-general`];
 

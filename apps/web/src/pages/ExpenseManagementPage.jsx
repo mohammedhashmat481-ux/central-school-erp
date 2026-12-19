@@ -3,6 +3,7 @@ import { useSearchParams, useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import Sidebar from '../components/ui/Sidebar';
 import { useAuth } from '../context/AuthContext';
+import { getSecureUploadUrl } from '../services/api';
 import {
   LayoutDashboard,
   PlusCircle,
@@ -52,8 +53,8 @@ import {
   getWeeklyExpenseReport,
   getMonthlyExpenseReport,
   getCustomExpenseReport,
-  getExcelExportUrl,
-  getPdfExportUrl
+  downloadExpenseExcel,
+  downloadExpensePdf
 } from '../services/expenseService';
 
 // Helper to convert number to Indian words
@@ -170,6 +171,7 @@ export default function ExpenseManagementPage() {
   const [customEnd, setCustomEnd] = useState(new Date().toISOString().slice(0, 10));
   const [reportData, setReportData] = useState(null);
   const [loadingReport, setLoadingReport] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState(null);
 
   // ── Fetch Initial Data ──
   const fetchDashboard = async () => {
@@ -449,6 +451,24 @@ export default function ExpenseManagementPage() {
   // Print helper for reports
   const handlePrint = () => {
     window.print();
+  };
+
+  // Authenticated Blob export helper (never puts tokens in URLs)
+  const handleExportDownload = async (format, params) => {
+    if (exportingFormat) return;
+    setExportingFormat(format);
+    try {
+      if (format === 'excel') {
+        await downloadExpenseExcel(params);
+      } else {
+        await downloadExpensePdf(params);
+      }
+      toast.success(`Expense ${format === 'excel' ? 'Excel' : 'PDF'} report downloaded`);
+    } catch (err) {
+      toast.error(err?.message || `Failed to download ${format.toUpperCase()} report`);
+    } finally {
+      setExportingFormat(null);
+    }
   };
 
   return (
@@ -1284,34 +1304,38 @@ export default function ExpenseManagementPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <a
-                      href={getExcelExportUrl({
-                        startDate: filters.startDate,
-                        endDate: filters.endDate,
-                        category: filters.category,
-                        paymentMethod: filters.paymentMethod
-                      })}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-semibold rounded-lg text-xs transition-colors border border-emerald-200"
+                    <button
+                      type="button"
+                      disabled={exportingFormat !== null}
+                      onClick={() =>
+                        handleExportDownload('excel', {
+                          startDate: filters.startDate,
+                          endDate: filters.endDate,
+                          category: filters.category,
+                          paymentMethod: filters.paymentMethod
+                        })
+                      }
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-60 font-semibold rounded-lg text-xs transition-colors border border-emerald-200 cursor-pointer"
                     >
                       <FileSpreadsheet className="w-3.5 h-3.5" />
-                      <span>Export Excel</span>
-                    </a>
-                    <a
-                      href={getPdfExportUrl({
-                        startDate: filters.startDate,
-                        endDate: filters.endDate,
-                        category: filters.category,
-                        paymentMethod: filters.paymentMethod
-                      })}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold rounded-lg text-xs transition-colors border border-rose-200"
+                      <span>{exportingFormat === 'excel' ? 'Exporting...' : 'Export Excel'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingFormat !== null}
+                      onClick={() =>
+                        handleExportDownload('pdf', {
+                          startDate: filters.startDate,
+                          endDate: filters.endDate,
+                          category: filters.category,
+                          paymentMethod: filters.paymentMethod
+                        })
+                      }
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-60 font-semibold rounded-lg text-xs transition-colors border border-rose-200 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>Export PDF</span>
-                    </a>
+                      <span>{exportingFormat === 'pdf' ? 'Exporting...' : 'Export PDF'}</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1385,7 +1409,7 @@ export default function ExpenseManagementPage() {
                             <td className="py-3.5 px-3 text-center">
                               {exp.receiptUrl ? (
                                 <a
-                                  href={exp.receiptUrl}
+                                  href={getSecureUploadUrl(exp.receiptUrl)}
                                   target="_blank"
                                   rel="noreferrer"
                                   className="text-xs font-semibold text-indigo-600 hover:underline"
@@ -1524,40 +1548,46 @@ export default function ExpenseManagementPage() {
                       <Printer className="w-4 h-4" />
                       <span>Print Report</span>
                     </button>
-                    <a
-                      href={getExcelExportUrl(
-                        reportType === 'daily'
-                          ? { date: reportDate }
-                          : reportType === 'weekly'
-                          ? { startDate: reportWeekStart, endDate: reportWeekEnd }
-                          : reportType === 'monthly'
-                          ? { month: reportMonth, year: reportYear }
-                          : { startDate: customStart, endDate: customEnd }
-                      )}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-xs transition-colors shadow-xs"
+                    <button
+                      type="button"
+                      disabled={exportingFormat !== null}
+                      onClick={() =>
+                        handleExportDownload(
+                          'excel',
+                          reportType === 'daily'
+                            ? { date: reportDate }
+                            : reportType === 'weekly'
+                            ? { startDate: reportWeekStart, endDate: reportWeekEnd }
+                            : reportType === 'monthly'
+                            ? { month: reportMonth, year: reportYear }
+                            : { startDate: customStart, endDate: customEnd }
+                        )
+                      }
+                      className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold rounded-xl text-xs transition-colors shadow-xs cursor-pointer"
                     >
                       <FileSpreadsheet className="w-4 h-4" />
-                      <span>Excel Export</span>
-                    </a>
-                    <a
-                      href={getPdfExportUrl(
-                        reportType === 'daily'
-                          ? { date: reportDate }
-                          : reportType === 'weekly'
-                          ? { startDate: reportWeekStart, endDate: reportWeekEnd }
-                          : reportType === 'monthly'
-                          ? { month: reportMonth, year: reportYear }
-                          : { startDate: customStart, endDate: customEnd }
-                      )}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-center gap-1.5 px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-xl text-xs transition-colors shadow-xs"
+                      <span>{exportingFormat === 'excel' ? 'Exporting...' : 'Excel Export'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingFormat !== null}
+                      onClick={() =>
+                        handleExportDownload(
+                          'pdf',
+                          reportType === 'daily'
+                            ? { date: reportDate }
+                            : reportType === 'weekly'
+                            ? { startDate: reportWeekStart, endDate: reportWeekEnd }
+                            : reportType === 'monthly'
+                            ? { month: reportMonth, year: reportYear }
+                            : { startDate: customStart, endDate: customEnd }
+                        )
+                      }
+                      className="flex items-center gap-1.5 px-3.5 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-semibold rounded-xl text-xs transition-colors shadow-xs cursor-pointer"
                     >
                       <Download className="w-4 h-4" />
-                      <span>PDF Download</span>
-                    </a>
+                      <span>{exportingFormat === 'pdf' ? 'Exporting...' : 'PDF Download'}</span>
+                    </button>
                   </div>
                 </div>
 
@@ -2045,7 +2075,7 @@ export default function ExpenseManagementPage() {
                     </span>
                   </div>
                   <a
-                    href={viewExpense.receiptUrl}
+                    href={getSecureUploadUrl(viewExpense.receiptUrl)}
                     target="_blank"
                     rel="noreferrer"
                     className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs"

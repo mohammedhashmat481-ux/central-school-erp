@@ -2,6 +2,7 @@ import { confirmModal } from '../context/ModalContext';
 import React, { useState, useEffect, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { getSecureUploadUrl } from '../services/api';
 import toast from 'react-hot-toast';
 import Sidebar from '../components/ui/Sidebar';
 import {
@@ -3602,7 +3603,7 @@ const OnlineExamManagementPage = () => {
                     </div>
                     {paperVerifyModal.preview.questionPaperUrl && (
                       <a
-                        href={paperVerifyModal.preview.questionPaperUrl}
+                        href={getSecureUploadUrl(paperVerifyModal.preview.questionPaperUrl)}
                         target="_blank"
                         rel="noreferrer"
                         className="px-3 py-1.5 bg-white border border-indigo-300 text-indigo-900 rounded-lg font-bold flex items-center gap-1"

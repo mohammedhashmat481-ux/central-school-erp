@@ -1,5 +1,5 @@
 import express from 'express';
-import { protect } from '../middleware/authMiddleware.js';
+import { protect, authorize } from '../middleware/authMiddleware.js';
 import { prisma } from '../db/prisma.js';
 
 const router = express.Router();
@@ -8,7 +8,7 @@ const DEMO_LEAVE_REQUESTS = [];
 
 // GET /api/leaves/requests & /api/leaves/my-requests
 // GET /api/leaves & /api/leaves/requests
-router.get(['/requests', '/'], protect, async (req, res) => {
+router.get(['/requests', '/'], protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const [teachers, dbLeaves] = await Promise.all([
       prisma.teacher.findMany({ select: { id: true, name: true, employeeId: true } }).catch(() => []),
@@ -45,7 +45,7 @@ router.get(['/requests', '/'], protect, async (req, res) => {
   }
 });
 
-router.get('/my-requests', protect, async (req, res) => {
+router.get('/my-requests', protect, authorize('admin', 'principal', 'teacher', 'accountant', 'receptionist'), async (req, res) => {
   const uId = req.user.id;
   const uName = (req.user.name || '').toLowerCase().trim();
   const uEmpId = (req.user.employeeId || req.user.employee_id || '').toLowerCase().trim();
@@ -98,7 +98,7 @@ router.get('/my-requests', protect, async (req, res) => {
 });
 
 // POST /api/leaves/request
-router.post('/request', protect, async (req, res) => {
+router.post('/request', protect, authorize('admin', 'principal', 'teacher', 'accountant', 'receptionist'), async (req, res) => {
   try {
     const { leaveDate, reason } = req.body;
     let tName = req.user?.name || 'Faculty Member';
@@ -155,7 +155,7 @@ router.post('/request', protect, async (req, res) => {
 });
 
 // GET /api/leaves/substitute-suggestions
-router.get('/substitute-suggestions', protect, async (req, res) => {
+router.get('/substitute-suggestions', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { teacherId, date } = req.query;
 
@@ -227,7 +227,7 @@ router.get('/substitute-suggestions', protect, async (req, res) => {
 });
 
 // POST /api/leaves/approve/:id
-router.post('/approve/:id', protect, async (req, res) => {
+router.post('/approve/:id', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { status, substituteAllocations } = req.body;
     let found = false;
@@ -279,7 +279,7 @@ router.post('/approve/:id', protect, async (req, res) => {
 });
 
 // POST /api/leaves/assign-substitute-directly
-router.post('/assign-substitute-directly', protect, async (req, res) => {
+router.post('/assign-substitute-directly', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   res.json({ status: true, message: 'Substitute assigned successfully' });
 });
 

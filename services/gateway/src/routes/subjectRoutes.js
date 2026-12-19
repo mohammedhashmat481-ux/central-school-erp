@@ -1,11 +1,11 @@
 import express from 'express';
 import { prisma, formatLegacyId } from '../db/prisma.js';
-import { protect } from '../middleware/authMiddleware.js';
+import { protect, authorize } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
 
 // GET all subjects (optionally filtered by classId, standard, or search)
-router.get('/', async (req, res) => {
+router.get('/', protect, async (req, res) => {
   try {
     const { classId, standard, search } = req.query;
     const where = {};
@@ -58,7 +58,7 @@ router.get('/', async (req, res) => {
 });
 
 // POST create a new subject linked to a class
-router.post('/', async (req, res) => {
+router.post('/', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { name, code, standard, section, board, classId, className, type, weeklyHours } = req.body;
 
@@ -140,7 +140,7 @@ router.post('/', async (req, res) => {
 });
 
 // PUT update an existing subject
-router.put('/:id', async (req, res) => {
+router.put('/:id', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { id } = req.params;
     const { name, code, standard, section, board, classId, className, type, weeklyHours, teacherId, assignedTeacherId } = req.body;
@@ -252,7 +252,7 @@ router.put('/:id', async (req, res) => {
 });
 
 // DELETE a subject
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { id } = req.params;
     const existing = await prisma.subject.findUnique({ where: { id } });
@@ -274,7 +274,7 @@ router.delete('/:id', async (req, res) => {
 });
 
 // GET mappings
-router.get('/mappings', async (req, res) => {
+router.get('/mappings', protect, async (req, res) => {
   try {
     const { teacherId, classId, standard, search } = req.query;
     const where = {};
@@ -495,7 +495,7 @@ router.get(['/my-mappings', '/my-allocations'], protect, async (req, res) => {
 
 
 // POST create mapping
-router.post('/mappings', async (req, res) => {
+router.post('/mappings', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { teacherId, classId, subjectId, subjectIds, teacherName, employeeId, standard, section, board, subject, subjectCode, roomNumber } = req.body;
     let tName = teacherName;
@@ -629,7 +629,7 @@ router.post('/mappings', async (req, res) => {
 });
 
 // PUT update mapping
-router.put('/mappings/:id', async (req, res) => {
+router.put('/mappings/:id', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const { id } = req.params;
     const { teacherId, classId, subjectId, teacherName, employeeId, standard, section, board, subject, subjectCode, roomNumber } = req.body;
@@ -719,7 +719,7 @@ router.put('/mappings/:id', async (req, res) => {
 });
 
 // DELETE mapping
-router.delete('/mappings/:id', async (req, res) => {
+router.delete('/mappings/:id', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
     const existing = await prisma.teacherClassSubjectMapping.findUnique({ where: { id: req.params.id } });
     if (!existing) {

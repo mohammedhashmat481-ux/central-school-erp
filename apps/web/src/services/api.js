@@ -223,4 +223,16 @@ api.interceptors.response.use(
   }
 );
 
+export function getSecureUploadUrl(url) {
+  if (!url || typeof url !== 'string') return url;
+  const privatePrefixes = ['/uploads/expenses/', '/uploads/online_exams/', '/uploads/resources/', '/uploads/study-materials/', '/uploads/employee_docs/', '/uploads/summary_tmp/'];
+  if (!privatePrefixes.some((p) => url.startsWith(p))) {
+    return url;
+  }
+  const token = localStorage.getItem('access_token') || localStorage.getItem('token');
+  if (!token) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}token=${encodeURIComponent(token)}`;
+}
+
 export default api;

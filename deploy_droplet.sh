@@ -57,23 +57,32 @@ rm -f docker-compose.override.yml
 if [ ! -f ".env" ]; then
     echo "⚙️ Creating isolated .env from .env.example..."
     cp .env.example .env
-    RANDOM_JWT=$(openssl rand -hex 32 2>/dev/null || echo "prod_school_crm_jwt_$(date +%s)")
-    sed -i "s/super_secret_jwt_key_school_crm_platform_2026/$RANDOM_JWT/g" .env
+    RANDOM_JWT=$(openssl rand -hex 32 2>/dev/null || node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")
+    if [ ${#RANDOM_JWT} -lt 32 ]; then
+        echo "❌ Failed to generate strong 32+ char JWT_SECRET. Configure .env manually."
+        exit 1
+    fi
+    if grep -q '^JWT_SECRET=' .env; then
+        sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$RANDOM_JWT|" .env
+    else
+        echo "JWT_SECRET=$RANDOM_JWT" >> .env
+    fi
 fi
 
 # 5. Build & Launch Nalanda Qelvora School CRM isolated containers
 # Only touches nalanda containers — completely ignores any other Docker containers
 echo "🚀 Building and starting Nalanda Qelvora School CRM containers..."
-$COMPOSE_CMD -p nalanda -f docker-compose.yml down --remove-orphans || true
-$COMPOSE_CMD -p nalanda -f docker-compose.yml up -d --build
+$COMPOSE_CMD -p nalanda -f docker-compose.yml up -d --build postgres redis ai
+$COMPOSE_CMD -p nalanda -f docker-compose.yml run --rm --no-deps gateway npx prisma migrate deploy
+$COMPOSE_CMD -p nalanda -f docker-compose.yml up -d --build gateway web
 
 # 6. Wait for database and gateway to become healthy
 echo "⏳ Waiting for services to initialize..."
-sleep 10
+sleep 5
 
-# 7. Push Prisma schema & migrate
-echo "🔄 Synchronizing database tables with Prisma..."
-$COMPOSE_CMD -p nalanda -f docker-compose.yml exec -T gateway npx prisma db push --accept-data-loss
+# 7. Verify Prisma migration status (read-only — never --accept-data-loss)
+echo "🔄 Verifying PostgreSQL migration status..."
+$COMPOSE_CMD -p nalanda -f docker-compose.yml exec -T gateway npx prisma migrate status
 
 # 8. Bootstrap fresh school (no demo data) if database is fresh
 echo "🌱 Bootstrapping fresh school account..."

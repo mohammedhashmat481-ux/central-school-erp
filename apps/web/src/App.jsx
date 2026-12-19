@@ -10,6 +10,7 @@ import LoginPage from './pages/LoginPage';
 import ProfileSelectionPage from './pages/ProfileSelectionPage';
 const GlobalAiAssistant = lazy(() => import('./components/ai/GlobalAiAssistant')); const AuthenticatedAiAssistant = () => { const { isAuthenticated } = useAuth(); if (!isAuthenticated) return null; return (<Suspense fallback={null}><GlobalAiAssistant /></Suspense>); };
 import ErrorBoundary from './components/ui/ErrorBoundary';
+import ProtectedRoute from './components/auth/ProtectedRoute';
 import { ModalProvider } from './context/ModalContext';
 
 // ─── Route-based lazy loading (loaded only when the route is visited) ──
@@ -172,68 +173,68 @@ function App() {
             <Route path="/"                    element={<LoginPage />} />
             <Route path="/login"               element={<LoginPage />} />
             <Route path="/register"            element={<RegisterPage />} />
-            <Route path="/profile-selection"   element={<ProfileSelectionPage />} />
-            <Route path="/dashboard"           element={<DashboardPage />} />
-            <Route path="/admin"               element={<AdminPage />} />
-            <Route path="/access-privilege"      element={<AccessPrivilegePage />} />
-            <Route path="/teacher"             element={<TeacherSectionPage />} />
-            <Route path="/teacher-section"     element={<TeacherSectionPage />} />
-            <Route path="/teacher/daily-work"  element={<TeacherDailyWorkPage />} />
-            <Route path="/teacher-daily-work"  element={<TeacherDailyWorkPage />} />
-            <Route path="/daily-work-done"     element={<TeacherDailyWorkPage />} />
-            <Route path="/admin/teachers-work-done" element={<AdminTeachersWorkDonePage />} />
-            <Route path="/teachers-work-done"  element={<AdminTeachersWorkDonePage />} />
-            <Route path="/parents-management"  element={<ParentsManagementPage />} />
-            <Route path="/parent-notices"      element={<ParentsManagementPage />} />
+            <Route path="/profile-selection"   element={<ProtectedRoute><ProfileSelectionPage /></ProtectedRoute>} />
+            <Route path="/dashboard"           element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher', 'accountant', 'receptionist']} requiredPermission="dashboard"><DashboardPage /></ProtectedRoute>} />
+            <Route path="/admin"               element={<ProtectedRoute allowedRoles={['admin', 'principal']} requiredPermission="admin_panel"><AdminPage /></ProtectedRoute>} />
+            <Route path="/access-privilege"      element={<ProtectedRoute allowedRoles={['admin', 'principal']} requiredPermission="admin_panel"><AccessPrivilegePage /></ProtectedRoute>} />
+            <Route path="/teacher"             element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']}><TeacherSectionPage /></ProtectedRoute>} />
+            <Route path="/teacher-section"     element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']}><TeacherSectionPage /></ProtectedRoute>} />
+            <Route path="/teacher/daily-work"  element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']}><TeacherDailyWorkPage /></ProtectedRoute>} />
+            <Route path="/teacher-daily-work"  element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']}><TeacherDailyWorkPage /></ProtectedRoute>} />
+            <Route path="/daily-work-done"     element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']}><TeacherDailyWorkPage /></ProtectedRoute>} />
+            <Route path="/admin/teachers-work-done" element={<ProtectedRoute allowedRoles={['admin', 'principal']} requiredPermission="admin_panel"><AdminTeachersWorkDonePage /></ProtectedRoute>} />
+            <Route path="/teachers-work-done"  element={<ProtectedRoute allowedRoles={['admin', 'principal']} requiredPermission="admin_panel"><AdminTeachersWorkDonePage /></ProtectedRoute>} />
+            <Route path="/parents-management"  element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']} requiredPermission="parents_management"><ParentsManagementPage /></ProtectedRoute>} />
+            <Route path="/parent-notices"      element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']} requiredPermission="parents_management"><ParentsManagementPage /></ProtectedRoute>} />
             
             {/* Student & Parents Dedicated Portal Pages */}
-            <Route path="/student/profile"     element={<StudentProfilePage />} />
-            <Route path="/student-profile"     element={<StudentProfilePage />} />
-            <Route path="/student/homework"    element={<StudentHomeworkPage />} />
-            <Route path="/student-homework"    element={<StudentHomeworkPage />} />
-            <Route path="/student/examination" element={<StudentExaminationPage />} />
-            <Route path="/student-examination" element={<StudentExaminationPage />} />
-            <Route path="/student/online-exam" element={<StudentOnlineExamPage />} />
-            <Route path="/student-online-exam" element={<StudentOnlineExamPage />} />
-            <Route path="/online-exam/lobby/:examId" element={<StudentExamLobbyPage />} />
-            <Route path="/online-exam/take/:attemptId" element={<StudentExamScreen />} />
-            <Route path="/online-exam/result/:attemptId" element={<StudentExamResultPage />} />
-            <Route path="/student/fees"        element={<StudentFeesPage />} />
-            <Route path="/student-fees"        element={<StudentFeesPage />} />
-            <Route path="/student/safe-pickup" element={<StudentSafePickupPage />} />
-            <Route path="/student/notices"     element={<StudentNoticesPage />} />
-            <Route path="/student-notices"     element={<StudentNoticesPage />} />
-            <Route path="/student-safe-pickup" element={<StudentSafePickupPage />} />
+            <Route path="/student/profile"     element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentProfilePage /></ProtectedRoute>} />
+            <Route path="/student-profile"     element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentProfilePage /></ProtectedRoute>} />
+            <Route path="/student/homework"    element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentHomeworkPage /></ProtectedRoute>} />
+            <Route path="/student-homework"    element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentHomeworkPage /></ProtectedRoute>} />
+            <Route path="/student/examination" element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentExaminationPage /></ProtectedRoute>} />
+            <Route path="/student-examination" element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentExaminationPage /></ProtectedRoute>} />
+            <Route path="/student/online-exam" element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentOnlineExamPage /></ProtectedRoute>} />
+            <Route path="/student-online-exam" element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentOnlineExamPage /></ProtectedRoute>} />
+            <Route path="/online-exam/lobby/:examId" element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal', 'teacher']}><StudentExamLobbyPage /></ProtectedRoute>} />
+            <Route path="/online-exam/take/:attemptId" element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal', 'teacher']}><StudentExamScreen /></ProtectedRoute>} />
+            <Route path="/online-exam/result/:attemptId" element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal', 'teacher']}><StudentExamResultPage /></ProtectedRoute>} />
+            <Route path="/student/fees"        element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal', 'accountant']}><StudentFeesPage /></ProtectedRoute>} />
+            <Route path="/student-fees"        element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal', 'accountant']}><StudentFeesPage /></ProtectedRoute>} />
+            <Route path="/student/safe-pickup" element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentSafePickupPage /></ProtectedRoute>} />
+            <Route path="/student/notices"     element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentNoticesPage /></ProtectedRoute>} />
+            <Route path="/student-notices"     element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentNoticesPage /></ProtectedRoute>} />
+            <Route path="/student-safe-pickup" element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentSafePickupPage /></ProtectedRoute>} />
 
-            <Route path="/student"             element={<StudentProfilePage />} />
-            <Route path="/parent"              element={<StudentSafePickupPage />} />
-            <Route path="/safe-pickup"         element={<SafePickupPage />} />
-            <Route path="/fees"                element={<FeesManagementPage />} />
-            <Route path="/expenses"            element={<ExpenseManagementPage />} />
-            <Route path="/expenses/:tab"       element={<ExpenseManagementPage />} />
+            <Route path="/student"             element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentProfilePage /></ProtectedRoute>} />
+            <Route path="/parent"              element={<ProtectedRoute allowedRoles={['student', 'parent', 'admin', 'principal']}><StudentSafePickupPage /></ProtectedRoute>} />
+            <Route path="/safe-pickup"         element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher', 'receptionist']} requiredPermission="safe_pickup"><SafePickupPage /></ProtectedRoute>} />
+            <Route path="/fees"                element={<ProtectedRoute allowedRoles={['admin', 'principal', 'accountant']} requiredPermission="fees_management"><FeesManagementPage /></ProtectedRoute>} />
+            <Route path="/expenses"            element={<ProtectedRoute allowedRoles={['admin', 'principal', 'accountant']} requiredPermission="expense_management"><ExpenseManagementPage /></ProtectedRoute>} />
+            <Route path="/expenses/:tab"       element={<ProtectedRoute allowedRoles={['admin', 'principal', 'accountant']} requiredPermission="expense_management"><ExpenseManagementPage /></ProtectedRoute>} />
             <Route path="/expense-management"  element={<Navigate to="/expenses" replace />} />
-            <Route path="/examination"         element={<ExaminationPage />} />
-            <Route path="/exams"               element={<ExaminationPage />} />
-            <Route path="/online-exam"         element={<OnlineExamManagementPage />} />
-            <Route path="/previous-year-balance" element={<PreviousYearBalancePage />} />
-            <Route path="/previous-balance"    element={<PreviousYearBalancePage />} />
-            <Route path="/student-promotion"   element={<StudentPromotionPage />} />
-            <Route path="/promotion"           element={<StudentPromotionPage />} />
-            <Route path="/alumni"              element={<StudentPromotionPage />} />
-            <Route path="/academic-management" element={<AcademicManagementPage />} />
-            <Route path="/academics"           element={<AcademicManagementPage />} />
-            <Route path="/attendance"          element={<AttendancePage />} />
-            <Route path="/reports"             element={<DailyReportsPage />} />
-            <Route path="/daily-reports"       element={<DailyReportsPage />} />
-            <Route path="/ai-assist"           element={<AiAssistPage />} />
-            <Route path="/student-attendance"  element={<StudentAttendancePage />} />
-            <Route path="/logout-kiosk"        element={<LogoutKioskPage />} />
-            <Route path="/qelvora-ai"          element={<PaperPage />} />
+            <Route path="/examination"         element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']} requiredPermission="examination"><ExaminationPage /></ProtectedRoute>} />
+            <Route path="/exams"               element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']} requiredPermission="examination"><ExaminationPage /></ProtectedRoute>} />
+            <Route path="/online-exam"         element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']} requiredPermission="online_exam"><OnlineExamManagementPage /></ProtectedRoute>} />
+            <Route path="/previous-year-balance" element={<ProtectedRoute allowedRoles={['admin', 'principal', 'accountant']} requiredPermission="fees_management"><PreviousYearBalancePage /></ProtectedRoute>} />
+            <Route path="/previous-balance"    element={<ProtectedRoute allowedRoles={['admin', 'principal', 'accountant']} requiredPermission="fees_management"><PreviousYearBalancePage /></ProtectedRoute>} />
+            <Route path="/student-promotion"   element={<ProtectedRoute allowedRoles={['admin', 'principal']} requiredPermission="student_promotion"><StudentPromotionPage /></ProtectedRoute>} />
+            <Route path="/promotion"           element={<ProtectedRoute allowedRoles={['admin', 'principal']} requiredPermission="student_promotion"><StudentPromotionPage /></ProtectedRoute>} />
+            <Route path="/alumni"              element={<ProtectedRoute allowedRoles={['admin', 'principal']} requiredPermission="student_promotion"><StudentPromotionPage /></ProtectedRoute>} />
+            <Route path="/academic-management" element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']} requiredPermission="admin_panel"><AcademicManagementPage /></ProtectedRoute>} />
+            <Route path="/academics"           element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']} requiredPermission="admin_panel"><AcademicManagementPage /></ProtectedRoute>} />
+            <Route path="/attendance"          element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher', 'accountant', 'receptionist']} requiredPermission="attendance"><AttendancePage /></ProtectedRoute>} />
+            <Route path="/reports"             element={<ProtectedRoute allowedRoles={['admin', 'principal']} requiredPermission="reports"><DailyReportsPage /></ProtectedRoute>} />
+            <Route path="/daily-reports"       element={<ProtectedRoute allowedRoles={['admin', 'principal']} requiredPermission="reports"><DailyReportsPage /></ProtectedRoute>} />
+            <Route path="/ai-assist"           element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']} requiredPermission="ai_assist"><AiAssistPage /></ProtectedRoute>} />
+            <Route path="/student-attendance"  element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']} requiredPermission="student_attendance"><StudentAttendancePage /></ProtectedRoute>} />
+            <Route path="/logout-kiosk"        element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher', 'accountant', 'receptionist']}><LogoutKioskPage /></ProtectedRoute>} />
+            <Route path="/qelvora-ai"          element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']}><PaperPage /></ProtectedRoute>} />
             <Route path="/school-crm-ai"       element={<Navigate to="/qelvora-ai" replace />} />
-            <Route path="/summary"             element={<SummaryPage />} />
-            <Route path="/location"            element={<LocationPage />} />
-            <Route path="/videos"              element={<VideosPage />} />
-            <Route path="/vidya/*"             element={<VidyaAiModule />} />
+            <Route path="/summary"             element={<ProtectedRoute><SummaryPage /></ProtectedRoute>} />
+            <Route path="/location"            element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher', 'accountant', 'receptionist']}><LocationPage /></ProtectedRoute>} />
+            <Route path="/videos"              element={<ProtectedRoute><VideosPage /></ProtectedRoute>} />
+            <Route path="/vidya/*"             element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']}><VidyaAiModule /></ProtectedRoute>} />
             <Route path="*"                    element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>

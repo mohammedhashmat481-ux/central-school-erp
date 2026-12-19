@@ -569,8 +569,9 @@ const ExamReportCard = React.memo(({ exam, studentInfo, schoolSettings, evaluati
   const schoolName = schoolSettings?.schoolName || 'Qelvora School CRM';
   const board = schoolSettings?.board || 'CBSE';
   const subjects = exam.subjects || [];
+  const isPendingEval = subjects.length === 0 || exam.evaluationStatus === 'NOT_EVALUATED' || exam.result === 'PENDING';
   const hasFailedSubject = subjects.some(s => Boolean(s.isAbsent) || s.isPassed === false || Number(s.marksObtained || 0) < Number(s.minMarks ?? 35));
-  const examPassed = Boolean(exam.isPassed) && !hasFailedSubject;
+  const examPassed = !isPendingEval && Boolean(exam.isPassed) && !hasFailedSubject;
 
   return (
     <article
@@ -600,9 +601,17 @@ const ExamReportCard = React.memo(({ exam, studentInfo, schoolSettings, evaluati
 
         <div className="flex flex-wrap items-center gap-2 sm:justify-end">
           <span className={`px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider border ${
-            examPassed ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-rose-600 text-white border-rose-700'
+            isPendingEval
+              ? 'bg-amber-50 text-amber-800 border-amber-200'
+              : examPassed
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-rose-600 text-white border-rose-700'
           }`}>
-            {examPassed ? `PASS • Grade ${exam.grade || getPctGrade(exam.percentage)}` : `FAILED • ${exam.grade || 'F'}`}
+            {isPendingEval
+              ? 'PENDING • NOT EVALUATED'
+              : examPassed
+                ? `PASS • Grade ${exam.grade || getPctGrade(exam.percentage)}`
+                : `FAILED • ${exam.grade || 'F'}`}
           </span>
           <button
             type="button"
@@ -709,16 +718,16 @@ const ExamReportCard = React.memo(({ exam, studentInfo, schoolSettings, evaluati
               <td className="p-3 text-center">{exam.totalMaxMarks}</td>
               <td className="p-3 text-center">—</td>
               <td className="p-3 text-center text-blue-900 text-sm">{exam.totalMarks}</td>
-              <td className={`p-3 text-center text-sm ${examPassed ? 'text-emerald-700' : 'text-rose-700'}`}>{exam.percentage}%</td>
-              <td className="p-3 text-center text-indigo-800">{exam.grade || getPctGrade(exam.percentage)}</td>
+              <td className={`p-3 text-center text-sm ${isPendingEval ? 'text-amber-700' : examPassed ? 'text-emerald-700' : 'text-rose-700'}`}>{exam.percentage}%</td>
+              <td className="p-3 text-center text-indigo-800">{isPendingEval ? 'N/A' : (exam.grade || getPctGrade(exam.percentage))}</td>
               <td className="p-3 text-center">
                 <span className={`px-2.5 py-0.5 rounded text-[10px] font-black ${
-                  examPassed ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
+                  isPendingEval ? 'bg-amber-100 text-amber-800' : examPassed ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
                 }`}>
-                  {examPassed ? 'PASS' : 'FAILED'}
+                  {isPendingEval ? 'PENDING' : examPassed ? 'PASS' : 'FAILED'}
                 </span>
               </td>
-              <td className="p-3 text-slate-600 font-semibold">{exam.remark || 'Evaluated & Verified'}</td>
+              <td className="p-3 text-slate-600 font-semibold">{exam.remark || (isPendingEval ? 'Marks not yet entered' : 'Evaluated & Verified')}</td>
             </tr>
           </tbody>
         </table>
@@ -839,14 +848,17 @@ export default function StudentExaminationPage() {
 
   const overallSummary = myMarksData?.data?.overallSummary || myMarksData?.overallSummary;
   const activeExamObj = selectedExamId !== 'ALL' ? filteredExams[0] : null;
-  const currentRank = activeExamObj ? activeExamObj.rank : (overallSummary?.rank || 1);
+  const hasAnyMarks = activeExamObj ? ((activeExamObj.subjects?.length || 0) > 0) : (displayMarks.length > 0);
+  const currentRank = activeExamObj ? (activeExamObj.rank ?? null) : (overallSummary?.rank ?? null);
   const totalObtained = displayMarks.reduce((sum, m) => sum + (m.isAbsent ? 0 : Number(m.marksObtained || 0)), 0);
   const totalMax = displayMarks.reduce((sum, m) => sum + Number(m.maxMarks || 100), 0);
   const percentage = totalMax > 0 ? ((totalObtained / totalMax) * 100).toFixed(1) : '0.0';
-  const currentGrade = activeExamObj?.grade || overallSummary?.grade || getPctGrade(Number(percentage));
-  const currentStanding = activeExamObj
-    ? (activeExamObj.isPassed ? 'PASS' : 'FAIL')
-    : (overallSummary?.finalResult || 'PASS');
+  const currentGrade = !hasAnyMarks ? 'N/A' : (activeExamObj?.grade || overallSummary?.grade || getPctGrade(Number(percentage)));
+  const currentStanding = !hasAnyMarks
+    ? 'PENDING'
+    : activeExamObj
+      ? (activeExamObj.isPassed ? 'PASS' : 'FAIL')
+      : (overallSummary?.finalResult || 'PENDING');
   const studentInfo = myMarksData?.data?.student || user;
 
   // Report Cards displayed newest-first so latest report card is prominent, while graphs stay chronological
@@ -924,11 +936,19 @@ export default function StudentExaminationPage() {
 
             <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-2">
               <span className="text-[10px] font-black text-purple-900 uppercase tracking-wider block">Final Standing</span>
-              <span className={`text-3xl font-black block ${currentStanding === 'FAIL' ? 'text-rose-700' : 'text-purple-800'}`}>
-                {currentStanding} ({currentGrade})
+              <span className={`text-3xl font-black block ${
+                currentStanding === 'FAIL'
+                  ? 'text-rose-700'
+                  : currentStanding === 'PENDING'
+                    ? 'text-amber-700'
+                    : 'text-purple-800'
+              }`}>
+                {currentStanding === 'PENDING' ? 'NOT EVALUATED' : `${currentStanding} (${currentGrade})`}
               </span>
               <p className="text-xs text-slate-500 font-semibold">
-                {activeExamObj?.remark || overallSummary?.remark || 'Cleared all subject criteria with distinction'}
+                {!hasAnyMarks
+                  ? 'Marks not yet entered — evaluation pending'
+                  : (activeExamObj?.remark || overallSummary?.remark || 'Evaluated & verified')}
               </p>
             </div>
           </div>
@@ -1098,8 +1118,18 @@ export default function StudentExaminationPage() {
                                   {overallSummary?.evaluationMode === 'GRADE_ONLY' || !ex.rank ? '—' : `#${ex.rank}`}
                                 </td>
                                 <td className="p-3 text-center">
-                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${ex.isPassed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-600 text-white'}`}>
-                                    {ex.isPassed ? 'PASS' : 'FAILED'}
+                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                    (ex.subjects?.length || 0) === 0 || ex.evaluationStatus === 'NOT_EVALUATED'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : ex.isPassed
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-rose-600 text-white'
+                                  }`}>
+                                    {(ex.subjects?.length || 0) === 0 || ex.evaluationStatus === 'NOT_EVALUATED'
+                                      ? 'PENDING'
+                                      : ex.isPassed
+                                        ? 'PASS'
+                                        : 'FAILED'}
                                   </span>
                                 </td>
                               </tr>

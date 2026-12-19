@@ -36,11 +36,11 @@ fi
 echo "📥 [2/5] Pulling latest code from GitHub..."
 git pull origin main
 
-# 3. Safely Synchronize Database Schema (Adds new columns without touching existing data)
-echo "🔄 [3/5] Safely synchronizing database client and schema..."
+# 3. Explicitly apply versioned database migrations (never --accept-data-loss or silent ignore)
+echo "🔄 [3/5] Applying versioned database migrations..."
 cd "$SCRIPT_DIR/services/gateway"
 npx prisma generate
-npx prisma db push --skip-generate || true
+npx prisma migrate deploy
 cd "$SCRIPT_DIR"
 
 # 4. Build Frontend Web App

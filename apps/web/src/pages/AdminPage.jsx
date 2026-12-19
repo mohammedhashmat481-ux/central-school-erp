@@ -544,6 +544,7 @@ const AdminPage = () => {
   const [resetPasswordEmp, setResetPasswordEmp] = useState(null);
   const [resetPasswordInput, setResetPasswordInput] = useState('');
   const [isResettingPassword, setIsResettingPassword] = useState(false);
+  const [issuedTempPassword, setIssuedTempPassword] = useState(null);
   const [showEditPassword, setShowEditPassword] = useState(false);
 
   const handleOpenEditAttModal = (emp, dayData) => {
@@ -2673,37 +2674,36 @@ Office of the Principal / Academic Administration`
   const handleOpenResetPasswordModal = (empId, name) => {
     setResetPasswordEmp({ id: empId, name });
     setResetPasswordInput('');
+    setIssuedTempPassword(null);
     setShowResetPasswordModal(true);
   };
 
   const handleConfirmResetPassword = async (e) => {
-    if (e) e.preventDefault();
+    e?.preventDefault?.();
     if (!resetPasswordEmp) return;
-    if (!resetPasswordInput) {
-      toast.error("Please enter a new password");
-      return;
-    }
-    if (resetPasswordInput.length < 8) {
-      toast.error("Password must be at least 8 characters");
+    const trimmed = resetPasswordInput.trim();
+    if (trimmed && trimmed.length < 6) {
+      toast.error("Custom temporary password must be at least 6 characters (or leave blank to auto-generate)");
       return;
     }
 
     setIsResettingPassword(true);
     setSavingEmpId(resetPasswordEmp.id);
     try {
-      const res = await resetEmployeePassword(resetPasswordEmp.id, resetPasswordInput);
+      const res = await resetEmployeePassword(resetPasswordEmp.id, trimmed || undefined);
       if (res?.status) {
-        toast.success(`Password for ${resetPasswordEmp.name} reset successfully!`);
-        setEmployees(prev => prev.map(e => e._id === resetPasswordEmp.id ? { ...e, plain_password: resetPasswordInput } : e));
-        setSelectedUserDashboard(prev => prev && prev._id === resetPasswordEmp.id ? { ...prev, plain_password: resetPasswordInput } : prev);
-        setShowResetPasswordModal(false);
-        setResetPasswordEmp(null);
+        toast.success(`Temporary password issued for ${resetPasswordEmp.name}!`);
+        setIssuedTempPassword({
+          name: resetPasswordEmp.name,
+          email: resetPasswordEmp.email,
+          temporaryPassword: res.temporaryPassword
+        });
         setResetPasswordInput('');
       } else {
         toast.error(res?.message || "Failed to reset password");
       }
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Password reset failed");
+      toast.error(err?.response?.data?.message || err?.response?.data?.detail || "Password reset failed");
     } finally {
       setIsResettingPassword(false);
       setSavingEmpId(null);
@@ -2805,7 +2805,7 @@ Office of the Principal / Academic Administration`
       isActive: emp.is_enabled !== false,
       primary_subject: emp.primary_subject || '',
       secondary_subject: emp.secondary_subject || '',
-      password: emp.plain_password || emp.password || ''
+      password: ''
     });
     setIsEditModalOpen(true);
   };
@@ -2883,8 +2883,7 @@ Office of the Principal / Academic Administration`
         isActive: editForm.isActive,
         primary_subject: editForm.primary_subject,
         secondary_subject: editForm.secondary_subject,
-        password: editForm.password,
-        plain_password: editForm.password
+        ...(editForm.password?.trim() ? { password: editForm.password.trim() } : {})
       });
       if (res?.status) {
         toast.success("Profile updated successfully!");
@@ -2910,8 +2909,6 @@ Office of the Principal / Academic Administration`
           is_super_admin: isSuper,
           primary_subject: editForm.primary_subject,
           secondary_subject: editForm.secondary_subject,
-          plain_password: editForm.password,
-          password: editForm.password,
           isClassTeacher: editForm.teacherType === 'Class Teacher',
           teacherType: editForm.teacherType,
           assignedClass: editForm.assignedClass,
@@ -7382,11 +7379,6 @@ Office of the Principal / Academic Administration`
                                       </div>
                                       <div className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap mt-0.5 font-normal">
                                         <span className="font-mono">{emp.email}</span>
-                                        {(emp.plain_password || emp.password) && (
-                                          <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 font-mono font-semibold text-[10px] border border-amber-200" title="Login Password">
-                                            Pass: {emp.plain_password || emp.password}
-                                          </span>
-                                        )}
                                         {emp.primary_subject && (
                                           <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 font-semibold text-[10px] border border-blue-200" title="Primary Subject">
                                             Primary: {emp.primary_subject}
@@ -9767,8 +9759,8 @@ Office of the Principal / Academic Administration`
                 </p>
               </div>
               <div className="bg-stone-50 rounded-xl p-4 border border-[#e9ebec]">
-                <p className="text-xs text-[#172B4D] uppercase tracking-wider mb-1">Employee Password</p>
-                <p className="text-gray-900 font-bold tracking-wider">{selectedUserDashboard.plain_password || 'N/A'}</p>
+                <p className="text-xs text-[#172B4D] uppercase tracking-wider mb-1">Password Security</p>
+                <p className="text-slate-700 font-semibold text-xs">Hashed &amp; Protected (Use Reset Password to issue temporary credentials)</p>
               </div>
               <div className="bg-blue-50/60 rounded-xl p-4 border border-blue-200">
                 <p className="text-xs text-[#172B4D] font-bold uppercase tracking-wider mb-1">Primary Subject</p>
@@ -11523,6 +11515,7 @@ Office of the Principal / Academic Administration`
                   setShowResetPasswordModal(false);
                   setResetPasswordEmp(null);
                   setResetPasswordInput('');
+                  setIssuedTempPassword(null);
                 }}
                 className="w-7 h-7 rounded-lg bg-slate-100 text-slate-400 hover:text-slate-700 flex items-center justify-center text-xs font-bold transition-all cursor-pointer"
               >
@@ -11530,6 +11523,37 @@ Office of the Principal / Academic Administration`
               </button>
             </div>
 
+            {issuedTempPassword ? (
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                  <strong>One-Time Temporary Password:</strong> Copy and share this with <strong>{issuedTempPassword.name}</strong> now. It will not be shown again, and the user must change it upon login.
+                </div>
+                <div className="p-3 rounded-xl bg-slate-900 text-white font-mono text-sm flex items-center justify-between gap-2">
+                  <span className="truncate select-all">{issuedTempPassword.temporaryPassword}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(issuedTempPassword.temporaryPassword);
+                      toast.success('Temporary password copied');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-sans font-semibold shrink-0"
+                  >
+                    Copy
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowResetPasswordModal(false);
+                    setResetPasswordEmp(null);
+                    setIssuedTempPassword(null);
+                  }}
+                  className="w-full py-2.5 bg-[#29456D] hover:bg-[#172B4D] text-white font-semibold text-xs rounded-xl cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            ) : (
             <form onSubmit={handleConfirmResetPassword} className="space-y-4">
               <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs">
                 <div className="flex justify-between items-center text-slate-600 mb-1">
@@ -11544,13 +11568,13 @@ Office of the Principal / Academic Administration`
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-2">
-                  New Password <span className="text-rose-500">*</span>
+                  Custom Temporary Password (Optional)
                 </label>
                 <input
                   type="password"
                   value={resetPasswordInput}
                   onChange={(e) => setResetPasswordInput(e.target.value)}
-                  placeholder="At least 8 characters"
+                  placeholder="Leave blank to auto-generate secure password"
                   className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 font-medium text-xs outline-none focus:ring-2 focus:ring-[#93C5FD]/20 focus:border-[#29456D] shadow-2xs"
                   autoFocus
                 />
@@ -11563,6 +11587,7 @@ Office of the Principal / Academic Administration`
                     setShowResetPasswordModal(false);
                     setResetPasswordEmp(null);
                     setResetPasswordInput('');
+                    setIssuedTempPassword(null);
                   }}
                   className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition-all cursor-pointer"
                 >
@@ -11570,13 +11595,14 @@ Office of the Principal / Academic Administration`
                 </button>
                 <button
                   type="submit"
-                  disabled={isResettingPassword || !resetPasswordInput}
+                  disabled={isResettingPassword}
                   className="flex-1 py-2.5 bg-[#29456D] hover:bg-[#172B4D] text-white font-semibold text-xs rounded-xl shadow-xs transition-all cursor-pointer active:scale-95 disabled:opacity-50"
                 >
-                  {isResettingPassword ? 'Resetting...' : 'Confirm Reset'}
+                  {isResettingPassword ? 'Issuing...' : 'Issue Temp Password'}
                 </button>
               </div>
             </form>
+            )}
           </div>
         </div>
       )}

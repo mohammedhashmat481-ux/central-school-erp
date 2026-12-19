@@ -1,6 +1,6 @@
 import express from 'express';
 import { prisma, formatLegacyId } from '../db/prisma.js';
-import { protect } from '../middleware/authMiddleware.js';
+import { protect, authorize } from '../middleware/authMiddleware.js';
 import cache from '../lib/cache.js';
 
 const router = express.Router();
@@ -127,7 +127,7 @@ async function getFormattedTimetables(where = {}) {
 
 
 // GET /api/dashboard/teacher
-router.get('/teacher', protect, async (req, res) => {
+router.get('/teacher', protect, authorize('admin', 'principal', 'teacher'), async (req, res) => {
   try {
     const teacherCacheKey = `dashboard:teacher:${req.user?.id || 'demo'}`;
     const cachedTeacher = cache.get(teacherCacheKey);
@@ -248,40 +248,16 @@ router.get('/teacher', protect, async (req, res) => {
     cache.set(teacherCacheKey, payload, 15000);
     res.json(payload);
   } catch (err) {
-    console.warn("⚠️ Database offline or tables missing in teacher dashboard — returning fallback demo data:", err.message);
-    res.json({
-      status: true,
-      data: {
-        teacherId: req.user?.id || 'teacher-uuid-102',
-        name: req.user?.name || 'Dr. Rajesh Sharma',
-        allClasses: [
-          { _id: 'cls-1', standard: '10th', section: 'A' },
-          { _id: 'cls-2', standard: '11th', section: 'A' },
-          { _id: 'cls-3', standard: '12th', section: 'A' }
-        ],
-        allMappings: [],
-        allTeachers: [{ _id: 'teacher-uuid-102', name: req.user?.name || 'Dr. Rajesh Sharma' }],
-        weeklyTimetable: [],
-        allTodayPeriods: [],
-        classesToday: [
-          { id: 'per-1', standard: '10th', section: 'A', subject: 'Physics', timeSlot: '09:00 - 09:45 AM', room: '101' },
-          { id: 'per-2', standard: '12th', section: 'A', subject: 'Physics', timeSlot: '11:00 - 11:45 AM', room: '102' }
-        ],
-        schedule: [
-          { id: 'per-1', standard: '10th', section: 'A', subject: 'Physics', timeSlot: '09:00 - 09:45 AM', room: '101' },
-          { id: 'per-2', standard: '12th', section: 'A', subject: 'Physics', timeSlot: '11:00 - 11:45 AM', room: '102' }
-        ],
-        currentPeriod: null,
-        notifications: [
-          { id: "n1", title: "System Notice", message: "Connect a live PostgreSQL database for persistent storage.", time: "Now" }
-        ]
-      }
+    console.error('Teacher dashboard query error:', err.message);
+    return res.status(500).json({
+      status: false,
+      message: 'Failed to load teacher dashboard data'
     });
   }
 });
 
 // GET /api/dashboard/admin
-router.get('/admin', protect, async (req, res) => {
+router.get('/admin', protect, authorize('admin', 'principal', 'accountant', 'perm:dashboard'), async (req, res) => {
   try {
     // 15-second fast aggregation cache for instantaneous dashboard responses
     const adminCacheKey = 'dashboard:admin:aggregated';
@@ -418,60 +394,35 @@ router.get('/admin', protect, async (req, res) => {
     cache.set(adminCacheKey, payload, 15000);
     res.json(payload);
   } catch (err) {
-    console.warn("⚠️ Database offline or tables missing in admin dashboard — returning fallback demo data:", err.message);
-    res.json({
-      status: true,
-      data: {
-        allClasses: [
-          { _id: 'cls-1', standard: '10th', section: 'A' },
-          { _id: 'cls-2', standard: '11th', section: 'A' },
-          { _id: 'cls-3', standard: '12th', section: 'A' }
-        ],
-        allTeachers: [
-          { _id: 'tch-1', name: 'Dr. Rajesh Sharma', role: 'teacher' },
-          { _id: 'tch-2', name: 'Dr. Anita Desai', role: 'teacher' }
-        ],
-        allSubjects: [
-          { _id: 'sub-1', name: 'Physics' },
-          { _id: 'sub-2', name: 'Chemistry' },
-          { _id: 'sub-3', name: 'Biology' },
-          { _id: 'sub-4', name: 'Mathematics' }
-        ],
-        allMappings: [],
-        weeklyTimetable: [],
-        allTodayPeriods: [],
-        currentPeriod: null,
-        totalTeachers: 18,
-        presentTeachers: 17,
-        absentTeachers: 1,
-        loggedInClasses: 12,
-        missedClasses: 0,
-        substituteArranged: 1,
-        liveFeed: [
-          { id: 'f-1', text: 'Dr. Rajesh Sharma logged into Class 10-A (Physics)', time: '09:05 AM' },
-          { id: 'f-2', text: 'School Operational Status verified normal', time: '08:30 AM' }
-        ]
-      }
+    console.error('Admin dashboard query error:', err.message);
+    return res.status(500).json({
+      status: false,
+      message: 'Failed to load admin dashboard data'
     });
   }
 });
 
 // GET /api/dashboard/consolidated-stats & /api/dashboard/stats
-router.get(['/consolidated-stats', '/stats'], protect, async (req, res) => {
+router.get(['/consolidated-stats', '/stats'], protect, authorize('admin', 'principal', 'teacher', 'accountant', 'perm:dashboard'), async (req, res) => {
   try {
-    const [studentsCount, teachersCount, classesCount] = await Promise.all([
-      prisma.student.count().catch(() => 320),
-      prisma.teacher.count().catch(() => 24),
-      prisma.class.count().catch(() => 12)
+    const todayStr = new Date().toLocaleDateString('en-CA');
+    const [studentsCount, teachersCount, activeSessionsCount, attTotal, attPresent] = await Promise.all([
+      prisma.student.count({ where: { leftSchoolStatus: false } }),
+      prisma.teacher.count(),
+      prisma.classSession.count({ where: { status: { in: ['in_progress', 'active'] } } }),
+      prisma.studentAttendance.count({ where: { date: todayStr } }),
+      prisma.studentAttendance.count({ where: { date: todayStr, status: { in: ['Present', 'Late'] } } })
     ]);
+
+    const attendancePercentage = attTotal > 0 ? Number(((attPresent / attTotal) * 100).toFixed(1)) : 0;
 
     res.json({
       status: true,
       data: {
-        totalStudents: studentsCount || 320,
-        totalTeachers: teachersCount || 24,
-        attendancePercentage: 96.2,
-        activeSessions: classesCount || 8
+        totalStudents: studentsCount,
+        totalTeachers: teachersCount,
+        attendancePercentage,
+        activeSessions: activeSessionsCount
       }
     });
   } catch (err) {
@@ -480,16 +431,50 @@ router.get(['/consolidated-stats', '/stats'], protect, async (req, res) => {
 });
 
 // GET /api/dashboard/individual-stats/:teacherId
-router.get('/individual-stats/:teacherId', protect, async (req, res) => {
-  res.json({
-    status: true,
-    data: {
-      teacherId: req.params.teacherId,
-      assignedClassesCount: 4,
-      totalLecturesTaken: 48,
-      attendancePercentage: 98.0
+router.get('/individual-stats/:teacherId', protect, authorize('admin', 'principal', 'teacher'), async (req, res) => {
+  try {
+    const teacherId = String(req.params.teacherId || '').trim();
+    const teacher = await prisma.teacher.findFirst({
+      where: { OR: [{ id: teacherId }, { userId: teacherId }, { employeeId: teacherId }] }
+    });
+    if (!teacher) {
+      return res.status(404).json({ status: false, message: 'Teacher not found' });
     }
-  });
+
+    const [mappings, totalAtt, presentAtt, lecturesTaken] = await Promise.all([
+      prisma.teacherClassSubjectMapping.findMany({
+        where: { OR: [{ teacherId: teacher.id }, { teacherName: teacher.name }] },
+        select: { standard: true, section: true }
+      }),
+      prisma.teacherAttendance.count({
+        where: { OR: [{ teacherId: teacher.id }, { teacherName: teacher.name }] }
+      }),
+      prisma.teacherAttendance.count({
+        where: {
+          OR: [{ teacherId: teacher.id }, { teacherName: teacher.name }],
+          status: { in: ['Present', 'Late'] }
+        }
+      }),
+      prisma.classSession.count({
+        where: { teacher: { equals: teacher.name, mode: 'insensitive' }, status: 'completed' }
+      })
+    ]);
+
+    const uniqueClasses = new Set(mappings.map(m => `${m.standard}-${m.section}`));
+    const attendancePercentage = totalAtt > 0 ? Number(((presentAtt / totalAtt) * 100).toFixed(1)) : 0;
+
+    res.json({
+      status: true,
+      data: {
+        teacherId: teacher.id,
+        assignedClassesCount: uniqueClasses.size,
+        totalLecturesTaken: lecturesTaken,
+        attendancePercentage
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ status: false, message: err.message });
+  }
 });
 
 export default router;

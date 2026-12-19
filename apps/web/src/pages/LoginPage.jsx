@@ -13,7 +13,7 @@ import React, { useState, useCallback, useEffect, Suspense, lazy } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
-import { loginWithPassword, verifyFace, faceLogin, getProfile, geocodeLocation, getCompanySettings } from '../services/authService';
+import { loginWithPassword, verifyFace, getProfile, geocodeLocation, getCompanySettings } from '../services/authService';
 import { reverseGeocodeClient } from '../utils/geocodeClient';
 import Spinner from '../components/ui/Spinner';
 import useGeolocation from '../hooks/useGeolocation';
@@ -339,12 +339,9 @@ const LoginPage = () => {
       const locationData = offlineMode || !geoPosition
         ? null
         : { latitude: geoPosition.latitude, longitude: geoPosition.longitude };
-      if (loginMode === 'face') {
-        return await faceLogin(uid, image, locationData, challengeFrame, offlineMode);
-      }
       return await verifyFace(uid, image, challengeFrame, locationData, offlineMode);
     },
-    [loginMode, geoPosition, offlineMode]
+    [geoPosition, offlineMode]
   );
 
   /**
@@ -529,34 +526,31 @@ const LoginPage = () => {
 
                 <button
                   type="button"
-                  onClick={() => setLoginMode('face')}
-                  className={`py-1.5 px-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-all ${
-                    loginMode === 'face'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
+                  disabled
+                  title="Passwordless Face ID login is temporarily unavailable"
+                  className="py-1.5 px-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 text-slate-400 cursor-not-allowed opacity-70"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.121 17.804A13.937 13.937 0 0112 16c2.5 0 4.847.655 6.879 1.804M15 10a3 3 0 11-6 0 3 3 0 016 0zm6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
-                  Face ID
+                  <span>Face ID</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setLoginMode('qr')}
-                  className={`py-1.5 px-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-all ${
-                    loginMode === 'qr'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
+                  disabled
+                  title="Passwordless QR login is temporarily unavailable"
+                  className="py-1.5 px-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 text-slate-400 cursor-not-allowed opacity-70"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z" />
                   </svg>
-                  QR Scan
+                  <span>QR Scan</span>
                 </button>
               </div>
+              <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 mb-4">
+                Passwordless Face ID &amp; QR quick-login are temporarily unavailable. Sign in with your institutional email and password (post-login face verification remains active when enabled).
+              </p>
 
               {/* Mode 1: Password Form */}
               {loginMode === 'password' && (
@@ -692,87 +686,18 @@ const LoginPage = () => {
                 </form>
               )}
 
-              {/* Mode 2: Direct Face Login */}
-              {loginMode === 'face' && (
-                <div className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                      Faculty / Student Email or ID
-                    </label>
-                    <div className="relative">
-                      <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                        </svg>
-                      </div>
-                      <input
-                        type="text"
-                        value={userId}
-                        onChange={(e) => setUserId(e.target.value)}
-                        placeholder="e.g. rajesh.sharma@qelvora.in"
-                        className="w-full pl-9 pr-3.5 py-2.5 text-sm bg-slate-50/70 border border-slate-200 rounded-xl outline-none focus:bg-white focus:border-blue-600 focus:ring-4 focus:ring-blue-100 transition-all"
-                      />
-                    </div>
-                  </div>
-
+              {/* Mode 2 & 3 fallback notice if somehow selected */}
+              {loginMode !== 'password' && (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
+                  <p className="font-semibold">Direct Face ID &amp; QR login are temporarily unavailable.</p>
+                  <p>Please authenticate using your institutional email and password.</p>
                   <button
                     type="button"
-                    onClick={() => {
-                      if (!userId.trim()) {
-                        toast.error('Please enter your email or ID to begin');
-                        return;
-                      }
-                      setStep('face-verify');
-                    }}
-                    className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl text-sm shadow-sm shadow-blue-500/20 transition-all flex items-center justify-center gap-2"
+                    onClick={() => setLoginMode('password')}
+                    className="px-3 py-1.5 rounded-lg bg-[#29456D] text-white font-semibold"
                   >
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
-                    </svg>
-                    <span>Launch Face Camera</span>
+                    Switch to Password Login
                   </button>
-                </div>
-              )}
-
-              {/* Mode 3: QR Scanner */}
-              {loginMode === 'qr' && (
-                <div className="space-y-3">
-                  <div className="relative aspect-square w-full max-w-[260px] mx-auto rounded-2xl overflow-hidden border border-slate-200 bg-slate-900 shadow-inner">
-                    <Suspense fallback={<div className="flex items-center justify-center h-full text-xs text-white/80">Loading camera scanner...</div>}>
-                      <QrScanner
-                        onScan={(result) => {
-                          if (result?.length > 0) {
-                            const raw = result[0].rawValue;
-                            try {
-                              const parsed = JSON.parse(raw);
-                              setUserId(parsed.user_id || parsed.id || raw);
-                            } catch {
-                              setUserId(raw);
-                            }
-                            setLoginMode('face');
-                            toast.success('ID Card detected!');
-                          }
-                        }}
-                        onError={(err) => console.error(err)}
-                        styles={{ container: { width: '100%', height: '100%' }, video: { objectFit: 'cover' } }}
-                        components={{ audio: false, torch: true, finder: true }}
-                        constraints={{ facingMode: facingMode }}
-                      />
-                    </Suspense>
-                    <button
-                      type="button"
-                      onClick={() => setFacingMode(prev => prev === 'user' ? 'environment' : 'user')}
-                      className="absolute top-2.5 right-2.5 bg-black/60 hover:bg-black text-white p-1.5 rounded-full backdrop-blur-md"
-                      title="Flip camera"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                      </svg>
-                    </button>
-                  </div>
-                  <p className="text-center text-[11px] text-slate-500">
-                    Align your Institutional ID Card or QR badge inside the frame.
-                  </p>
                 </div>
               )}
 

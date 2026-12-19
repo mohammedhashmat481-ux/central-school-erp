@@ -25,6 +25,7 @@ import {
   logIntegritySignal,
   submitExamAttempt
 } from '../../services/onlineExamService';
+import { getSecureUploadUrl } from '../../services/api';
 
 const SUBJECTIVE_TYPES = new Set(['SHORT_ANSWER', 'LONG_ANSWER', 'DIAGRAM_BASED']);
 const TEXT_INPUT_TYPES = new Set(['NUMERICAL', 'FILL_IN_BLANK']);
@@ -714,7 +715,7 @@ const StudentExamScreen = () => {
                   </div>
                 </div>
                 <a
-                  href={examMeta.questionPaperUrl}
+                  href={getSecureUploadUrl(examMeta.questionPaperUrl)}
                   target="_blank"
                   rel="noreferrer"
                   download
@@ -727,7 +728,7 @@ const StudentExamScreen = () => {
               {examMeta.questionPaperUrl.toLowerCase().endsWith('.pdf') ? (
                 <div className="w-full h-[540px] rounded-2xl border border-slate-200 overflow-hidden bg-slate-100">
                   <iframe
-                    src={examMeta.questionPaperUrl}
+                    src={getSecureUploadUrl(examMeta.questionPaperUrl)}
                     title={examMeta.questionPaperName || 'Question Paper'}
                     className="w-full h-full border-0"
                   />
