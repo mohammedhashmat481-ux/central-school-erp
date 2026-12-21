@@ -19,8 +19,23 @@ const STANDARDS_ORDER = [
   '9th',
   '10th',
   '11th',
-  '12th'
+  '11th Science',
+  '11th Commerce',
+  '11th Arts',
+  '12th',
+  '12th Science',
+  '12th Commerce',
+  '12th Arts'
 ];
+
+function getStandardSortRank(std) {
+  const s = String(std || '').trim();
+  const exactIdx = STANDARDS_ORDER.indexOf(s);
+  if (exactIdx !== -1) return exactIdx;
+  if (/^11(th)?\b/i.test(s)) return STANDARDS_ORDER.indexOf('11th Arts') + 0.5;
+  if (/^12(th)?\b/i.test(s)) return STANDARDS_ORDER.indexOf('12th Arts') + 0.5;
+  return STANDARDS_ORDER.length + 1;
+}
 
 const DEFAULT_PROMOTION_STATE = {
   settings: {
@@ -74,15 +89,65 @@ class PromotionStore {
   }
 
   getNextStandard(std) {
-    const idx = STANDARDS_ORDER.indexOf(std);
-    if (idx === -1 || idx === STANDARDS_ORDER.length - 1) {
-      return null; // Terminal class (e.g. 12th)
+    const s = String(std || '').trim();
+    if (!s || this.isTerminalStandard(s)) {
+      return null; // Terminal class (12th / 12th Science / 12th Commerce / 12th Arts)
     }
-    return STANDARDS_ORDER[idx + 1];
+
+    const eleventhStream = s.match(/^(?:11th|11|xi)\s+(.+)$/i);
+    if (eleventhStream) {
+      return `12th ${eleventhStream[1].trim()}`;
+    }
+
+    const pucFirst = s.match(/^(?:1st|i)\s*puc(?:\s+(.+))?$/i);
+    if (pucFirst) {
+      return pucFirst[1] ? `2nd PUC ${pucFirst[1].trim()}` : '2nd PUC';
+    }
+
+    const BASE_ORDER = ['Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '12th'];
+    const idx = BASE_ORDER.indexOf(s);
+    if (idx === -1 || idx === BASE_ORDER.length - 1) {
+      return null;
+    }
+    return BASE_ORDER[idx + 1];
   }
 
   isTerminalStandard(std) {
-    return std === (this.data.settings.terminalStandard || '12th');
+    const s = String(std || '').trim();
+    const configuredTerminal = String(this.data?.settings?.terminalStandard || '12th').trim();
+    if (s === configuredTerminal) return true;
+    return /^(?:12(?:th)?|xii|2nd\s*puc|ii\s*puc)(?:\b.*)?$/i.test(s);
+  }
+
+  removeStudentBaselineRecords(studentIds = []) {
+    if (!Array.isArray(studentIds) || studentIds.length === 0 || !this.data?.enrollmentHistory) return;
+    let changed = false;
+    for (const id of studentIds) {
+      if (this.data.enrollmentHistory[id]) {
+        delete this.data.enrollmentHistory[id];
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
+
+  reassignStudentBaselineRecords(studentIds = [], targetStandard, targetSection = 'A') {
+    if (!Array.isArray(studentIds) || studentIds.length === 0 || !this.data?.enrollmentHistory) return;
+    const currentYear = this.data?.settings?.currentAcademicYear || '2026-2027';
+    let changed = false;
+    for (const id of studentIds) {
+      const entries = this.data.enrollmentHistory[id];
+      if (!Array.isArray(entries)) continue;
+      for (const entry of entries) {
+        if (entry.academicYear === currentYear) {
+          entry.standard = targetStandard;
+          entry.section = targetSection;
+          entry.remarks = `Reassigned to Class ${targetStandard}-${targetSection}`;
+          changed = true;
+        }
+      }
+    }
+    if (changed) this.save();
   }
 
   // Ensure initial baseline enrollment is registered for existing DB students
@@ -135,38 +200,16 @@ class PromotionStore {
     }
 
     const classTeacherMap = {};
-    dbClasses.forEach(c => {
-      classTeacherMap[`${c.standard}-${c.section}`] = c.classTeacherName || '';
-    });
-
     const classesMap = {};
 
-    STANDARDS_ORDER.forEach(std => {
-      const isTerminal = this.isTerminalStandard(std);
-      const nextStd = this.getNextStandard(std);
-      classesMap[std] = {
-        standard: std,
-        nextStandard: isTerminal ? 'Graduated (Alumni)' : nextStd,
-        isTerminal,
-        totalStudents: 0,
-        eligibleCount: 0,
-        alreadyPromotedCount: 0,
-        underReviewCount: 0,
-        sections: new Set(),
-        sectionsDetail: {}
-      };
-    });
-
-    dbStudents.forEach(student => {
-      this.ensureBaselineEnrollment(student, srcYear);
-      const std = student.standard;
-      const sec = student.section || 'A';
-
+    const ensureClassEntry = (std) => {
       if (!classesMap[std]) {
+        const isTerminal = this.isTerminalStandard(std);
+        const nextStd = this.getNextStandard(std);
         classesMap[std] = {
           standard: std,
-          nextStandard: this.getNextStandard(std) || 'Next Class',
-          isTerminal: this.isTerminalStandard(std),
+          nextStandard: isTerminal ? 'Graduated (Alumni)' : (nextStd || 'Next Class'),
+          isTerminal,
           totalStudents: 0,
           eligibleCount: 0,
           alreadyPromotedCount: 0,
@@ -175,6 +218,37 @@ class PromotionStore {
           sectionsDetail: {}
         };
       }
+      return classesMap[std];
+    };
+
+    STANDARDS_ORDER.forEach(std => ensureClassEntry(std));
+
+    dbClasses.forEach(c => {
+      classTeacherMap[`${c.standard}-${c.section}`] = c.classTeacherName || '';
+      if (c.standard) {
+        const entry = ensureClassEntry(c.standard);
+        if (c.section) {
+          entry.sections.add(c.section);
+          if (!entry.sectionsDetail[c.section]) {
+            entry.sectionsDetail[c.section] = {
+              section: c.section,
+              classTeacher: c.classTeacherName || '',
+              totalStudents: 0,
+              eligibleCount: 0,
+              alreadyPromotedCount: 0,
+              pendingCount: 0
+            };
+          }
+        }
+      }
+    });
+
+    dbStudents.forEach(student => {
+      this.ensureBaselineEnrollment(student, srcYear);
+      const std = student.standard;
+      const sec = student.section || 'A';
+
+      ensureClassEntry(std);
 
       classesMap[std].totalStudents++;
       classesMap[std].sections.add(sec);
@@ -212,12 +286,17 @@ class PromotionStore {
       );
     });
 
-    const result = Object.values(classesMap).map(c => ({
-      ...c,
-      sections: Array.from(c.sections).sort(),
-      sectionsDetail: Object.values(c.sectionsDetail || {}).sort((a, b) => a.section.localeCompare(b.section)),
-      pendingCount: Math.max(0, c.totalStudents - c.alreadyPromotedCount)
-    }));
+    const result = Object.values(classesMap)
+      .sort((a, b) => {
+        const diff = getStandardSortRank(a.standard) - getStandardSortRank(b.standard);
+        return diff !== 0 ? diff : a.standard.localeCompare(b.standard);
+      })
+      .map(c => ({
+        ...c,
+        sections: Array.from(c.sections).sort(),
+        sectionsDetail: Object.values(c.sectionsDetail || {}).sort((a, b) => a.section.localeCompare(b.section)),
+        pendingCount: Math.max(0, c.totalStudents - c.alreadyPromotedCount)
+      }));
 
     return {
       fromAcademicYear: srcYear,

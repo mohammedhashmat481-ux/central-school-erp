@@ -50,6 +50,8 @@ import {
   addStudent,
   updateStudent,
   deleteStudent,
+  bulkDeleteStudents,
+  bulkReassignStudents,
   getNextAdmissionNumber,
   getClassesList,
   previewBulkUpload,
@@ -175,6 +177,13 @@ export default function AcademicManagementPage() {
   const fileInputRef = useRef(null);
 
   const [deleteConfirmStudent, setDeleteConfirmStudent] = useState(null);
+  const [selectedStudentIds, setSelectedStudentIds] = useState([]);
+  const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkMoveModalOpen, setBulkMoveModalOpen] = useState(false);
+  const [bulkMoveStandard, setBulkMoveStandard] = useState('11th Commerce');
+  const [bulkMoveSection, setBulkMoveSection] = useState('A');
+  const [bulkMoving, setBulkMoving] = useState(false);
   const [quickViewStudent, setQuickViewStudent] = useState(null);
 
   // ── Form State ──
@@ -421,7 +430,7 @@ export default function AcademicManagementPage() {
     }
   };
 
-  // ── Delete Student ──
+  // ── Delete Student (Single & Bulk) ──
   const handleDeleteStudent = async () => {
     if (!deleteConfirmStudent) return;
     try {
@@ -429,9 +438,42 @@ export default function AcademicManagementPage() {
       await deleteStudent(targetId);
       toast.success(`Student ${deleteConfirmStudent.name} deleted successfully`);
       setDeleteConfirmStudent(null);
+      setSelectedStudentIds(prev => prev.filter(x => x !== targetId));
       await fetchData();
     } catch (err) {
       toast.error(err.response?.data?.message || 'Failed to remove student record');
+    }
+  };
+
+  const handleBulkDeleteConfirmed = async () => {
+    if (selectedStudentIds.length === 0) return;
+    setBulkDeleting(true);
+    try {
+      const res = await bulkDeleteStudents(selectedStudentIds);
+      toast.success(res?.message || `Deleted ${selectedStudentIds.length} student record(s)`);
+      setBulkDeleteModalOpen(false);
+      setSelectedStudentIds([]);
+      await fetchData();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Bulk delete failed');
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const handleBulkMoveConfirmed = async () => {
+    if (selectedStudentIds.length === 0 || !bulkMoveStandard) return;
+    setBulkMoving(true);
+    try {
+      const res = await bulkReassignStudents(selectedStudentIds, bulkMoveStandard, bulkMoveSection || 'A');
+      toast.success(res?.message || `Moved ${selectedStudentIds.length} student(s) to Class ${bulkMoveStandard}`);
+      setBulkMoveModalOpen(false);
+      setSelectedStudentIds([]);
+      await fetchData();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to move students');
+    } finally {
+      setBulkMoving(false);
     }
   };
 
@@ -547,11 +589,30 @@ export default function AcademicManagementPage() {
             };
 
             const resolvePreviewStdSec = (row) => {
-              let std = getVal(row, 'classStandard', 'standard', 'class', 'Class Standard', 'Grade') || 'Unspecified';
+              const rawStdVal = getVal(row, 'classStandard', 'standard', 'class', 'Class Standard', 'Class & Stream', 'PU Year', 'Std', 'Grade');
+              let std = rawStdVal || 'Unspecified';
+              const sClean = String(std).trim().replace(/^(class|grade|std\.?)\s+/i, '').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
+              const sLower = sClean.toLowerCase();
+              const pucStreamMatch = sLower.match(/^(11|12|1st\s*puc?|2nd\s*puc?|i\s*puc?|ii\s*puc?|pu[\s\-_]*(?:1|2|i|ii)|xi|xii)(?:st|nd|rd|th)?[\s\-_/]+(sci(?:ence)?|comm(?:erce)?|com|arts?|humanities)(?:\b.*)?$/i);
+              if (pucStreamMatch) {
+                const rawN = pucStreamMatch[1].toLowerCase().replace(/\s+/g, '');
+                const num = (rawN.includes('11') || rawN.includes('1st') || rawN === 'ipuc' || rawN === 'ipu' || rawN === 'pu1' || rawN === 'pu-1' || rawN === 'pui' || rawN === 'pu-i' || rawN === 'xi') ? '11th' : '12th';
+                const rStr = pucStreamMatch[2].toLowerCase();
+                std = `${num} ${rStr.startsWith('sci') ? 'Science' : rStr.startsWith('com') ? 'Commerce' : 'Arts'}`;
+              } else if (/^(1st\s*puc?|i\s*puc?|pu[\s\-_]*(?:1|i)|xi|11)$/i.test(sLower)) {
+                std = '11th';
+              } else if (/^(2nd\s*puc?|ii\s*puc?|pu[\s\-_]*(?:2|ii)|xii|12)$/i.test(sLower)) {
+                std = '12th';
+              } else if (/^\d+$/.test(sClean)) {
+                const n = parseInt(sClean, 10);
+                std = n === 1 ? '1st' : n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`;
+              } else if (rawStdVal) {
+                std = sClean;
+              }
               const stream = getVal(row, 'stream', 'Stream', 'Stream (11th/12th)', 'Branch');
               const combo = getVal(row, 'combination', 'Combination', 'Subject Combination', 'Combination (PCMB/CEBA)').replace(/\s+/g, '').toUpperCase();
               let sec = getVal(row, 'section', 'Section', 'sec').toUpperCase();
-              let resolvedStream = stream ? (stream.toLowerCase().startsWith('sci') ? 'Science' : stream.toLowerCase().startsWith('comm') ? 'Commerce' : stream.toLowerCase().startsWith('art') ? 'Arts' : stream) : '';
+              let resolvedStream = stream ? (stream.toLowerCase().startsWith('sci') ? 'Science' : stream.toLowerCase().startsWith('com') ? 'Commerce' : stream.toLowerCase().startsWith('art') || stream.toLowerCase().startsWith('hum') ? 'Arts' : stream) : '';
               if (!resolvedStream && combo && COMBO_STREAM_MAP[combo]) {
                 resolvedStream = COMBO_STREAM_MAP[combo];
               }
@@ -612,6 +673,33 @@ export default function AcademicManagementPage() {
       setBulkValidating(false);
     }
   };
+
+  // Re-run server validation preview automatically when Upload Scope or target overrides change
+  useEffect(() => {
+    if (!bulkModalOpen || !bulkFile) return;
+    let cancelled = false;
+    const runRevalidate = async () => {
+      setBulkValidating(true);
+      try {
+        const formData = new FormData();
+        formData.append('file', bulkFile);
+        formData.append('scope', bulkUploadScope);
+        if (bulkUploadScope === 'specific') {
+          formData.append('standard', bulkTargetStandard);
+          formData.append('section', bulkTargetSection);
+        }
+        const res = await previewBulkUpload(formData);
+        if (!cancelled && res?.summary) {
+          setBulkPreviewData(res.summary);
+        }
+      } catch (_) {}
+      finally {
+        if (!cancelled) setBulkValidating(false);
+      }
+    };
+    runRevalidate();
+    return () => { cancelled = true; };
+  }, [bulkModalOpen, bulkUploadScope, bulkTargetStandard, bulkTargetSection]);
 
   const handleCommitBulkUpload = async () => {
     if (!bulkFile) {
@@ -764,10 +852,27 @@ export default function AcademicManagementPage() {
     });
   }, [students, searchQuery, selectedStandard, selectedSection, selectedGender, selectedCategory, selectedStatus, academicYear]);
 
-  // Reset to first page whenever search or filters change
+  // Reset to first page & clear stale row selections whenever search or filters change
   useEffect(() => {
     setCurrentPage(1);
+    setSelectedStudentIds([]);
   }, [searchQuery, selectedStandard, selectedSection, selectedGender, selectedCategory, selectedStatus, academicYear]);
+
+  const canManageStudents = ['admin', 'principal'].includes(String(user?.role || '').toLowerCase()) ||
+    (Array.isArray(user?.permissions) && user.permissions.includes('admin_panel'));
+  const getStudentRowId = (s) => s.id || s._id || s.studentId;
+  const pageStudentIds = useMemo(() => paginatedStudents.map(getStudentRowId), [paginatedStudents]);
+  const allPageSelected = pageStudentIds.length > 0 && pageStudentIds.every(id => selectedStudentIds.includes(id));
+  const toggleSelectPage = () => {
+    if (allPageSelected) {
+      setSelectedStudentIds(prev => prev.filter(id => !pageStudentIds.includes(id)));
+    } else {
+      setSelectedStudentIds(prev => Array.from(new Set([...prev, ...pageStudentIds])));
+    }
+  };
+  const toggleSelectOne = (id) => {
+    setSelectedStudentIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  };
 
   // ── High-Performance Client Virtual Windowing / Pagination ──
   const totalFiltered = filteredStudents.length;
@@ -1160,6 +1265,55 @@ export default function AcademicManagementPage() {
 
           </div>
 
+          {/* ── Bulk Selection Action Bar (when students are selected) ── */}
+          {canManageStudents && selectedStudentIds.length > 0 && (
+            <div className="bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="px-2.5 py-1 rounded-lg bg-blue-500/20 text-blue-200 font-black border border-blue-400/30">
+                  {selectedStudentIds.length} Selected
+                </span>
+                {allPageSelected && selectedStudentIds.length < filteredStudents.length && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStudentIds(filteredStudents.map(getStudentRowId))}
+                    className="underline text-amber-300 hover:text-amber-200 font-bold cursor-pointer"
+                  >
+                    Select all {filteredStudents.length} filtered students
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedStudentIds([])}
+                  className="text-slate-300 hover:text-white underline cursor-pointer"
+                >
+                  Clear Selection
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkMoveStandard(selectedStandard && selectedStandard !== 'ALL' && selectedStandard !== 'Nursery' ? selectedStandard : '11th Commerce');
+                    setBulkMoveSection('A');
+                    setBulkMoveModalOpen(true);
+                  }}
+                  className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
+                >
+                  <ArrowRight className="w-3.5 h-3.5" />
+                  <span>Move Class ({selectedStudentIds.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkDeleteModalOpen(true)}
+                  className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-black rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Selected ({selectedStudentIds.length})</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* ── Student Roster Content ── */}
           {loading ? (
             <div className="bg-white rounded-2xl border border-[#E6ECF3] p-12 text-center flex flex-col items-center justify-center gap-3 shadow-2xs">
@@ -1191,6 +1345,17 @@ export default function AcademicManagementPage() {
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-[#F5F8FC] border-b border-[#E6ECF3] text-[#718096] uppercase text-[10px] font-bold tracking-wider">
+                        {canManageStudents && (
+                          <th className="py-3.5 px-3 w-10 text-center">
+                            <input
+                              type="checkbox"
+                              checked={allPageSelected}
+                              onChange={toggleSelectPage}
+                              title="Select all students on this page"
+                              className="w-4 h-4 rounded text-[#3978D5] focus:ring-[#3978D5] cursor-pointer"
+                            />
+                          </th>
+                        )}
                         <th className="py-3.5 px-4">Student</th>
                         <th className="py-3.5 px-3">Admission No</th>
                         <th className="py-3.5 px-3">SATS Number</th>
@@ -1205,11 +1370,23 @@ export default function AcademicManagementPage() {
                     <tbody className="divide-y divide-[#E6ECF3]/70">
                       {paginatedStudents.map((student) => {
                         const isTransferred = student.studentStatus === 'Transferred' || Boolean(student.leftSchoolStatus);
+                        const rowId = getStudentRowId(student);
+                        const isChecked = selectedStudentIds.includes(rowId);
                         return (
                           <tr
-                            key={student.id || student._id || student.studentId}
-                            className="hover:bg-[#F5F8FC]/80 transition-colors group"
+                            key={rowId}
+                            className={`transition-colors group ${isChecked ? 'bg-blue-50/70' : 'hover:bg-[#F5F8FC]/80'}`}
                           >
+                            {canManageStudents && (
+                              <td className="py-3 px-3 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => toggleSelectOne(rowId)}
+                                  className="w-4 h-4 rounded text-[#3978D5] focus:ring-[#3978D5] cursor-pointer"
+                                />
+                              </td>
+                            )}
                             {/* Student Name & Avatar */}
                             <td className="py-3 px-4">
                               <div className="flex items-center gap-3">
@@ -2491,9 +2668,9 @@ export default function AcademicManagementPage() {
                       className="mt-0.5 text-[#244B78] focus:ring-[#93C5FD]"
                     />
                     <div>
-                      <div className="font-bold text-xs">Assign Specific Class & Section</div>
+                      <div className="font-bold text-xs">Force Specific Class (Overrides Excel)</div>
                       <div className="text-[11px] text-slate-500 mt-0.5">
-                        Assign all rows in this file to a single selected Class and Section.
+                        Ignores the Class column in your Excel file and places every row into the class picked below.
                       </div>
                     </div>
                   </label>
@@ -2610,6 +2787,32 @@ export default function AcademicManagementPage() {
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-center flex items-center justify-center gap-2 text-xs font-semibold text-slate-600">
                   <RefreshCw className="w-4 h-4 text-blue-600 animate-spin" />
                   <span>Analyzing roster template and checking database conflicts...</span>
+                </div>
+              )}
+
+              {/* Explicit Warning if Specific Override will overwrite Class values detected in Excel */}
+              {bulkUploadScope === 'specific' && bulkFile && bulkPreviewData?.overrodeFileClasses && (
+                <div className="p-3.5 rounded-xl bg-amber-50 border-2 border-amber-300 text-amber-900 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-black">
+                        Warning: Excel Class Will Be Overwritten to Class {bulkTargetStandard} - {bulkTargetSection || 'A'}!
+                      </div>
+                      <div className="text-[11px] text-amber-800 mt-0.5">
+                        Your Excel file specifies{' '}
+                        <strong>{(bulkPreviewData.parsedFileClasses || []).join(', ')}</strong> ({bulkPreviewData.overrodeFileClassCount} rows),
+                        which will be forced into <strong>{bulkTargetStandard}</strong>. Switch to Multi-Class Mode to import the Excel file's own classes automatically.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBulkUploadScope('auto')}
+                    className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-black rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Use Classes From Excel File
+                  </button>
                 </div>
               )}
 
@@ -3013,6 +3216,109 @@ export default function AcademicManagementPage() {
               >
                 <Edit2 className="w-3.5 h-3.5" />
                 <span>Edit Full Profile</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════════════════════════════════════════════════════════════ */}
+      {/* ── BULK DELETE CONFIRMATION MODAL ── */}
+      {/* ══════════════════════════════════════════════════════════════════════════ */}
+      {bulkDeleteModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-md p-6 space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center">
+              <AlertTriangle className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-base font-black text-slate-900">
+                Delete {selectedStudentIds.length} Selected Student Record(s)?
+              </h3>
+              <p className="text-xs text-slate-500 mt-1">
+                This will permanently remove all <strong>{selectedStudentIds.length}</strong> selected student record(s) and their unused auto-generated student login accounts, and recalculate class strength. This action cannot be undone.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => setBulkDeleteModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-100 transition-all cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={handleBulkDeleteConfirmed}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black shadow-xs transition-all cursor-pointer disabled:opacity-50"
+              >
+                {bulkDeleting ? 'Deleting...' : `Confirm Delete (${selectedStudentIds.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════════════════════════════════════════════════════════════ */}
+      {/* ── BULK MOVE CLASS MODAL ── */}
+      {/* ══════════════════════════════════════════════════════════════════════════ */}
+      {bulkMoveModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-md p-6 space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+              <School className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-base font-black text-slate-900">
+                Move {selectedStudentIds.length} Selected Student(s) to Correct Class
+              </h3>
+              <p className="text-xs text-slate-500 mt-1">
+                Reassign all selected students directly without losing their admission numbers, phone numbers, or login accounts.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Target Class *</label>
+                <select
+                  value={bulkMoveStandard}
+                  onChange={(e) => setBulkMoveStandard(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900"
+                >
+                  {dynamicStandardsList.map(std => (
+                    <option key={std} value={std}>{std}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Target Section *</label>
+                <input
+                  type="text"
+                  maxLength="15"
+                  value={bulkMoveSection}
+                  onChange={(e) => setBulkMoveSection(e.target.value.toUpperCase())}
+                  placeholder="A, CEBA, PCMB"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900"
+                />
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={bulkMoving}
+                onClick={() => setBulkMoveModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-100 transition-all cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkMoving}
+                onClick={handleBulkMoveConfirmed}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black shadow-xs transition-all cursor-pointer disabled:opacity-50"
+              >
+                {bulkMoving ? 'Moving...' : `Move ${selectedStudentIds.length} Students`}
               </button>
             </div>
           </div>

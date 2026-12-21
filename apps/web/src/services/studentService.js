@@ -25,6 +25,20 @@ export const deleteStudent = async (id) => {
   return response.data;
 };
 
+export const bulkDeleteStudents = async (studentIds) => {
+  const response = await api.post('/students/bulk-delete', { studentIds });
+  return response.data;
+};
+
+export const bulkReassignStudents = async (studentIds, targetStandard, targetSection) => {
+  const response = await api.post('/students/bulk-reassign', {
+    studentIds,
+    targetStandard,
+    targetSection
+  });
+  return response.data;
+};
+
 export const getNextAdmissionNumber = async () => {
   const response = await api.get('/students/next-admission-number');
   return response.data;

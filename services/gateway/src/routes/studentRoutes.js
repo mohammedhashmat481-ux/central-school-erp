@@ -7,6 +7,7 @@ import { randomUUID, randomBytes } from 'crypto';
 import { prisma, formatLegacyId } from '../db/prisma.js';
 import { protect, authorize, hasRole } from '../middleware/authMiddleware.js';
 import { markPasswordResetRequired } from '../db/securityStateStore.js';
+import { promotionStore } from '../db/promotionStore.js';
 import cache from '../lib/cache.js';
 
 function generateTemporaryStudentPassword() {
@@ -233,24 +234,29 @@ function parseIndianOrIsoDate(dateVal) {
   return s;
 }
 
-// Standardize class standard naming (e.g. 10 -> '10th', '10th' -> '10th', 'NURSERY' -> 'Nursery')
+// Standardize class standard naming (e.g. 10 -> '10th', '10th' -> '10th', 'NURSERY' -> 'Nursery', '1st PUC Commerce' -> '11th Commerce')
 function normalizeStandard(val) {
   if (!val) return '';
-  const s = String(val).trim().replace(/^(class|grade|std)\s+/i, '').trim();
+  const s = String(val).trim().replace(/^(class|grade|std\.?)\s+/i, '').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
   const lower = s.toLowerCase();
   if (['nursery', 'nur'].includes(lower)) return 'Nursery';
   if (['lkg', 'l.k.g.'].includes(lower)) return 'LKG';
   if (['ukg', 'u.k.g.'].includes(lower)) return 'UKG';
 
-  // Detect 11th / 12th with stream (e.g. "12th Science", "12 comm", "11th Arts", "1st PUC Science")
-  const streamMatch = lower.match(/^(11|12|1st\s*puc|2nd\s*puc|xi|xii)(?:st|nd|rd|th)?[\s\-_/]+(sci(?:ence)?|comm(?:erce)?|arts?|humanities)(?:\b.*)?$/i);
+  // Detect 11th / 12th with stream (e.g. "12th Science", "12 comm", "11th Arts", "1st PUC Commerce", "I PU Science", "PU-1 Science")
+  const streamMatch = lower.match(/^(11|12|1st\s*puc?|2nd\s*puc?|i\s*puc?|ii\s*puc?|pu[\s\-_]*(?:1|2|i|ii)|xi|xii)(?:st|nd|rd|th)?[\s\-_/]+(sci(?:ence)?|comm(?:erce)?|com|arts?|humanities)(?:\b.*)?$/i);
   if (streamMatch) {
-    const rawNum = streamMatch[1].toLowerCase();
-    const num = (rawNum.includes('11') || rawNum.includes('1st') || rawNum === 'xi') ? '11th' : '12th';
+    const rawNum = streamMatch[1].toLowerCase().replace(/\s+/g, '');
+    const isEleventh = rawNum.includes('11') || rawNum.includes('1st') || rawNum === 'ipuc' || rawNum === 'ipu' || rawNum === 'pu1' || rawNum === 'pu-1' || rawNum === 'pui' || rawNum === 'pu-i' || rawNum === 'xi';
+    const num = isEleventh ? '11th' : '12th';
     const rawStream = streamMatch[2].toLowerCase();
-    const stream = rawStream.startsWith('sci') ? 'Science' : rawStream.startsWith('comm') ? 'Commerce' : 'Arts';
+    const stream = rawStream.startsWith('sci') ? 'Science' : rawStream.startsWith('com') ? 'Commerce' : 'Arts';
     return `${num} ${stream}`;
   }
+
+  // Standalone 11th / 1st PUC / I PU / XI and 12th / 2nd PUC / II PU / XII
+  if (/^(1st\s*puc?|i\s*puc?|pu[\s\-_]*(?:1|i)|xi)$/i.test(lower)) return '11th';
+  if (/^(2nd\s*puc?|ii\s*puc?|pu[\s\-_]*(?:2|ii)|xii)$/i.test(lower)) return '12th';
 
   const numMatch = s.match(/^(\d+)(st|nd|rd|th)?$/i);
   if (numMatch) {
@@ -374,10 +380,11 @@ function normalizeRowData(row) {
         return cleanedRowMap.get(ck);
       }
     }
-    // 3. Substring match
+    // 3. Substring match (avoid accidentally matching 'previousclass' / 'previousschool' unless requested)
     for (const k of keys) {
       const ck = cleanKey(k);
       for (const [entryKey, entryVal] of cleanedRowMap.entries()) {
+        if (!ck.includes('previous') && entryKey.startsWith('previous')) continue;
         if (entryKey.includes(ck) || (ck.length > 3 && ck.includes(entryKey))) {
           return entryVal;
         }
@@ -387,7 +394,7 @@ function normalizeRowData(row) {
   };
 
   const name = getVal('studentName', 'name', 'student_name', 'Student Name', 'Students Name', 'studentsname', 'Full Name', 'Name of Student');
-  const rawStandard = getVal('classStandard', 'standard', 'class', 'Class', 'Standard', 'Grade');
+  const rawStandard = getVal('classStandard', 'standard', 'class', 'Class', 'Standard', 'Class Standard', 'Class & Stream', 'PU Year', 'Std', 'Grade');
   let standard = normalizeStandard(rawStandard);
   const rawStream = getVal('stream', 'Stream', 'Stream (11th/12th)', 'Branch', 'Faculty');
   const rawCombo = getVal('combination', 'Combination', 'Subject Combination', 'Combination (PCMB/CEBA)', 'Subjects', 'Stream Combination');
@@ -760,6 +767,8 @@ router.post('/bulk-upload', protect, authorize('admin', 'principal', 'teacher', 
     const errors = [];
     const touchedClasses = new Map(); // standard_section -> { standard, section }
     const assignedIdsInBatch = new Set();
+    const parsedFileClassesSet = new Set();
+    let overrodeFileClassCount = 0;
 
     // 1. In-memory parse & validate all rows
     for (let i = 0; i < rows.length; i++) {
@@ -767,6 +776,10 @@ router.post('/bulk-upload', protect, authorize('admin', 'principal', 'teacher', 
       const parsed = normalizeRowData(rows[i]);
 
       const finalName = parsed.name;
+      if (parsed.standard) parsedFileClassesSet.add(parsed.standard);
+      if (isSpecificScope && parsed.standard && defaultStandard && parsed.standard !== defaultStandard) {
+        overrodeFileClassCount++;
+      }
       const finalStandard = isSpecificScope ? (defaultStandard || parsed.standard) : (parsed.standard || defaultStandard);
       const finalSection = isSpecificScope ? (defaultSection || parsed.section || 'A') : (parsed.section || defaultSection || 'A');
 
@@ -899,6 +912,9 @@ router.post('/bulk-upload', protect, authorize('admin', 'principal', 'teacher', 
           toCreateCount: toCreate.length,
           toUpdateCount: toUpdate.length,
           classesDetected: touchedClasses.size,
+          parsedFileClasses: Array.from(parsedFileClassesSet),
+          overrodeFileClasses: overrodeFileClassCount > 0,
+          overrodeFileClassCount,
           classBreakdown,
           sampleValidRows: validRows.slice(0, 8).map(vr => ({
             rowNum: vr.rowNum,
@@ -1765,35 +1781,209 @@ router.put('/:id', protect, authorize('admin', 'principal', 'teacher', 'perm:adm
   }
 });
 
+// Helper to remove Student records, orphaned student-role User logins, and resync Class strength atomically
+async function deleteStudentsBatchAtomic(idsToMatch = [], actorName = 'Admin') {
+  const cleanIds = Array.from(new Set((idsToMatch || []).map(x => String(x || '').trim()).filter(Boolean)));
+  if (cleanIds.length === 0) return { deletedCount: 0, deletedUserCount: 0, touchedClasses: [] };
+
+  const existingStudents = await prisma.student.findMany({
+    where: { OR: [{ id: { in: cleanIds } }, { studentId: { in: cleanIds } }] },
+    select: { id: true, userId: true, studentId: true, standard: true, section: true }
+  });
+
+  if (existingStudents.length === 0) {
+    return { deletedCount: 0, deletedUserCount: 0, touchedClasses: [] };
+  }
+
+  const dbStudentIds = existingStudents.map(s => s.id);
+  const candidateUserIds = Array.from(new Set(existingStudents.map(s => s.userId).filter(Boolean)));
+  const touchedClassPairs = new Map();
+  for (const s of existingStudents) {
+    if (s.standard && s.section) {
+      touchedClassPairs.set(`${s.standard}__${s.section}`, { standard: s.standard, section: s.section });
+    }
+  }
+
+  const result = await prisma.$transaction(async (tx) => {
+    const delRes = await tx.student.deleteMany({
+      where: { id: { in: dbStudentIds } }
+    });
+
+    let deletedUserCount = 0;
+    if (candidateUserIds.length > 0) {
+      const stillReferenced = await tx.student.findMany({
+        where: { userId: { in: candidateUserIds } },
+        select: { userId: true }
+      });
+      const keepUserSet = new Set(stillReferenced.map(r => r.userId));
+      const orphanUserIds = candidateUserIds.filter(uid => !keepUserSet.has(uid));
+      if (orphanUserIds.length > 0) {
+        const uDel = await tx.user.deleteMany({
+          where: { id: { in: orphanUserIds }, role: 'student' }
+        });
+        deletedUserCount = uDel.count;
+      }
+    }
+
+    for (const pair of touchedClassPairs.values()) {
+      const enrolled = await tx.student.count({
+        where: { standard: pair.standard, section: pair.section }
+      });
+      await tx.class.updateMany({
+        where: { standard: pair.standard, section: pair.section },
+        data: { strength: enrolled }
+      });
+    }
+
+    await tx.securityAuditLog.create({
+      data: {
+        userOrRole: actorName,
+        action: dbStudentIds.length > 1 ? 'BULK_STUDENT_DELETE' : 'STUDENT_DELETE',
+        details: `Deleted ${delRes.count} student record(s) and ${deletedUserCount} orphaned student user account(s).`,
+        ipAddress: ''
+      }
+    }).catch(() => {});
+
+    return { deletedCount: delRes.count, deletedUserCount };
+  });
+
+  promotionStore.removeStudentBaselineRecords(dbStudentIds);
+  try {
+    cache.flush('master:');
+    cache.flush('timetable:');
+    cache.flush('student:');
+  } catch (_) {}
+
+  return {
+    deletedCount: result.deletedCount,
+    deletedUserCount: result.deletedUserCount,
+    touchedClasses: Array.from(touchedClassPairs.values())
+  };
+}
+
+// POST /api/students/bulk-delete - Remove multiple selected student records atomically (Admin / Principal protected)
+router.post('/bulk-delete', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
+  try {
+    const { studentIds } = req.body || {};
+    if (!Array.isArray(studentIds) || studentIds.length === 0) {
+      return res.status(400).json({ status: false, message: 'Select at least one student to delete.' });
+    }
+    if (studentIds.length > 1000) {
+      return res.status(400).json({ status: false, message: 'Cannot delete more than 1,000 students in a single batch.' });
+    }
+
+    const summary = await deleteStudentsBatchAtomic(studentIds, req.user?.name || req.user?.email || 'Admin');
+    if (summary.deletedCount === 0) {
+      return res.status(404).json({ status: false, message: 'No matching student records found.' });
+    }
+
+    res.json({
+      status: true,
+      success: true,
+      message: `Successfully deleted ${summary.deletedCount} student record(s).`,
+      summary
+    });
+  } catch (err) {
+    res.status(500).json({ status: false, message: 'Bulk delete failed: ' + err.message });
+  }
+});
+
+// POST /api/students/bulk-reassign - Move selected students to the correct Class & Section atomically (Admin / Principal protected)
+router.post('/bulk-reassign', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
+  try {
+    const { studentIds, targetStandard, targetSection } = req.body || {};
+    if (!Array.isArray(studentIds) || studentIds.length === 0) {
+      return res.status(400).json({ status: false, message: 'Select at least one student to move.' });
+    }
+    if (studentIds.length > 1000) {
+      return res.status(400).json({ status: false, message: 'Cannot reassign more than 1,000 students in a single batch.' });
+    }
+    const cleanStd = normalizeStandard(targetStandard);
+    const cleanSec = String(targetSection || 'A').trim().toUpperCase();
+    if (!cleanStd) {
+      return res.status(400).json({ status: false, message: 'Valid Target Class Standard is required.' });
+    }
+
+    const cleanIds = Array.from(new Set(studentIds.map(x => String(x || '').trim()).filter(Boolean)));
+    const existingStudents = await prisma.student.findMany({
+      where: { OR: [{ id: { in: cleanIds } }, { studentId: { in: cleanIds } }] },
+      select: { id: true, standard: true, section: true }
+    });
+    if (existingStudents.length === 0) {
+      return res.status(404).json({ status: false, message: 'No matching student records found.' });
+    }
+
+    const dbStudentIds = existingStudents.map(s => s.id);
+    const touchedClassPairs = new Map();
+    touchedClassPairs.set(`${cleanStd}__${cleanSec}`, { standard: cleanStd, section: cleanSec });
+    for (const s of existingStudents) {
+      if (s.standard && s.section) {
+        touchedClassPairs.set(`${s.standard}__${s.section}`, { standard: s.standard, section: s.section });
+      }
+    }
+
+    const updatedCount = await prisma.$transaction(async (tx) => {
+      const upRes = await tx.student.updateMany({
+        where: { id: { in: dbStudentIds } },
+        data: { standard: cleanStd, section: cleanSec }
+      });
+
+      const existingTargetClass = await tx.class.findUnique({
+        where: { standard_section: { standard: cleanStd, section: cleanSec } }
+      });
+      if (!existingTargetClass) {
+        await tx.class.create({
+          data: { standard: cleanStd, section: cleanSec, board: 'CBSE', strength: 0 }
+        });
+      }
+
+      for (const pair of touchedClassPairs.values()) {
+        const enrolled = await tx.student.count({
+          where: { standard: pair.standard, section: pair.section }
+        });
+        await tx.class.updateMany({
+          where: { standard: pair.standard, section: pair.section },
+          data: { strength: enrolled }
+        });
+      }
+
+      await tx.securityAuditLog.create({
+        data: {
+          userOrRole: req.user?.name || req.user?.email || 'Admin',
+          action: 'BULK_STUDENT_REASSIGN',
+          details: `Reassigned ${upRes.count} student(s) to Class ${cleanStd} - ${cleanSec}.`,
+          ipAddress: ''
+        }
+      }).catch(() => {});
+
+      return upRes.count;
+    });
+
+    promotionStore.reassignStudentBaselineRecords(dbStudentIds, cleanStd, cleanSec);
+    try {
+      cache.flush('master:');
+      cache.flush('timetable:');
+      cache.flush('student:');
+    } catch (_) {}
+
+    res.json({
+      status: true,
+      success: true,
+      message: `Moved ${updatedCount} student(s) to Class ${cleanStd} - Section ${cleanSec}.`,
+      summary: { updatedCount, targetStandard: cleanStd, targetSection: cleanSec }
+    });
+  } catch (err) {
+    res.status(500).json({ status: false, message: 'Bulk class move failed: ' + err.message });
+  }
+});
+
 // DELETE /api/students/:id - Remove student (Admin / Principal protected)
 router.delete('/:id', protect, authorize('admin', 'principal', 'perm:admin_panel'), async (req, res) => {
   try {
-    const id = req.params.id;
-    const existing = await prisma.student.findFirst({
-      where: { OR: [{ id }, { studentId: id }] }
-    });
-
-    if (!existing) {
+    const summary = await deleteStudentsBatchAtomic([req.params.id], req.user?.name || req.user?.email || 'Admin');
+    if (summary.deletedCount === 0) {
       return res.status(404).json({ status: false, message: 'Student record not found' });
     }
-
-    await prisma.student.delete({
-      where: { id: existing.id }
-    });
-
-    // Sync class strength and flush cache
-    try {
-      if (existing.standard && existing.section) {
-        const enrolled = await prisma.student.count({
-          where: { standard: existing.standard, section: existing.section }
-        });
-        await prisma.class.updateMany({
-          where: { standard: existing.standard, section: existing.section },
-          data: { strength: enrolled }
-        });
-        cache.flush('master:');
-      }
-    } catch (_) {}
 
     res.json({
       status: true,

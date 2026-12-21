@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
@@ -56,8 +56,48 @@ const DEFAULT_STANDARDS = [
   '9th',
   '10th',
   '11th',
-  '12th'
+  '11th Science',
+  '11th Commerce',
+  '11th Arts',
+  '12th',
+  '12th Science',
+  '12th Commerce',
+  '12th Arts'
 ];
+
+const CORE_SEQUENCE = ['Nursery', 'LKG', 'UKG', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '12th'];
+
+function isTerminalStd(std, terminalStandard = '12th') {
+  const s = String(std || '').trim();
+  if (!s) return false;
+  if (s === terminalStandard) return true;
+  return /^(?:12(?:th)?|xii|2nd\s*puc|ii\s*puc)(?:\b.*)?$/i.test(s);
+}
+
+function isEleventhStd(std) {
+  return /^(?:11(?:th)?|xi|1st\s*puc|i\s*puc)(?:\b.*)?$/i.test(String(std || '').trim());
+}
+
+function getNextStandardForUI(std, terminalStandard = '12th') {
+  const s = String(std || '').trim();
+  if (!s || isTerminalStd(s, terminalStandard)) return 'Graduated';
+  const eleventhStream = s.match(/^(?:11th|11|xi)\s+(.+)$/i);
+  if (eleventhStream) return `12th ${eleventhStream[1].trim()}`;
+  const pucFirst = s.match(/^(?:1st|i)\s*puc(?:\s+(.+))?$/i);
+  if (pucFirst) return pucFirst[1] ? `2nd PUC ${pucFirst[1].trim()}` : '2nd PUC';
+  const idx = CORE_SEQUENCE.indexOf(s);
+  if (idx === -1 || idx === CORE_SEQUENCE.length - 1) return 'Graduated';
+  return CORE_SEQUENCE[idx + 1];
+}
+
+function getStandardSortRank(std) {
+  const s = String(std || '').trim();
+  const exactIdx = DEFAULT_STANDARDS.indexOf(s);
+  if (exactIdx !== -1) return exactIdx;
+  if (/^11(th)?\b/i.test(s)) return DEFAULT_STANDARDS.indexOf('11th Arts') + 0.5;
+  if (/^12(th)?\b/i.test(s)) return DEFAULT_STANDARDS.indexOf('12th Arts') + 0.5;
+  return DEFAULT_STANDARDS.length + 1;
+}
 
 const StudentPromotionPage = () => {
   const { user } = useAuth();
@@ -104,6 +144,29 @@ const StudentPromotionPage = () => {
   const [students, setStudents] = useState([]);
   const [selectedStudentIds, setSelectedStudentIds] = useState([]);
   const [studentDestinations, setStudentDestinations] = useState({}); // studentId -> { targetStandard, targetSection, targetRollNumber, action }
+  const hasAutoSelectedInitialRef = useRef(false);
+
+  const dynamicStandardsList = useMemo(() => {
+    const merged = new Set([
+      ...DEFAULT_STANDARDS,
+      ...(classSummaryList || []).map(c => c.standard).filter(Boolean)
+    ]);
+    return Array.from(merged).sort((a, b) => {
+      const diff = getStandardSortRank(a) - getStandardSortRank(b);
+      return diff !== 0 ? diff : a.localeCompare(b);
+    });
+  }, [classSummaryList]);
+
+  const currentClassSummary = useMemo(
+    () => classSummaryList.find(c => c.standard === selectedStandard),
+    [classSummaryList, selectedStandard]
+  );
+
+  const availableSectionOptions = useMemo(() => {
+    const fromSummary = currentClassSummary?.sections || [];
+    const fromStudents = students.map(s => s.section).filter(Boolean);
+    return Array.from(new Set(['A', 'B', 'C', 'D', 'E', ...fromSummary, ...fromStudents]));
+  }, [currentClassSummary, students]);
 
   // Preview & Execution States
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
@@ -143,6 +206,17 @@ const StudentPromotionPage = () => {
     }).then(res => {
       if (res?.data?.classes) {
         setClassSummaryList(res.data.classes);
+        if (!hasAutoSelectedInitialRef.current) {
+          hasAutoSelectedInitialRef.current = true;
+          const currentEntry = res.data.classes.find(c => c.standard === selectedStandard);
+          if (!currentEntry || currentEntry.totalStudents === 0) {
+            const firstPopulated = res.data.classes.find(c => c.totalStudents > 0);
+            if (firstPopulated) {
+              setSelectedStandard(firstPopulated.standard);
+              setSelectedSection('All');
+            }
+          }
+        }
       }
     }).catch(() => {});
   };
@@ -254,12 +328,11 @@ const StudentPromotionPage = () => {
 
   // Sync batch promotion targets when selected standard or section changes
   useEffect(() => {
-    const idx = DEFAULT_STANDARDS.indexOf(selectedStandard);
-    const nextStd = idx === -1 || idx === DEFAULT_STANDARDS.length - 1 ? 'Graduated' : DEFAULT_STANDARDS[idx + 1];
+    const nextStd = getNextStandardForUI(selectedStandard, terminalStandard);
     setBatchTargetStandard(nextStd);
-    setBatchTargetSection(selectedSection === 'All' ? 'A' : selectedSection);
+    setBatchTargetSection(selectedSection === 'All' ? (currentClassSummary?.sections?.[0] || 'A') : selectedSection);
     setBatchAction(nextStd === 'Graduated' ? 'graduate' : 'promote');
-  }, [selectedStandard, selectedSection]);
+  }, [selectedStandard, selectedSection, terminalStandard, currentClassSummary]);
 
   // Batch apply destination to all selected students
   const handleApplyBatchPromotion = () => {
@@ -293,8 +366,7 @@ const StudentPromotionPage = () => {
       promotions: selectedStudentIds.map(id => {
         const dest = studentDestinations[id] || {};
         const s = students.find(x => x.id === id);
-        const idx = DEFAULT_STANDARDS.indexOf(s?.standard);
-        const defaultNext = idx === -1 || idx === DEFAULT_STANDARDS.length - 1 ? 'Graduated' : DEFAULT_STANDARDS[idx + 1];
+        const defaultNext = getNextStandardForUI(s?.standard, terminalStandard);
         return {
           studentId: id,
           action: dest.action || (s?.isTerminal ? 'graduate' : 'promote'),
@@ -491,39 +563,40 @@ const StudentPromotionPage = () => {
           {activeTab === 'promote' && (
             <div className="space-y-6">
               {/* Important 12th Standard Terminal Class & 11th Banners */}
-              {selectedStandard === '12th' ? (
+              {isTerminalStd(selectedStandard, terminalStandard) ? (
                 <div className="p-4 bg-gradient-to-r from-purple-900 via-indigo-950 to-slate-900 text-white rounded-2xl border border-purple-400/30 shadow-md flex items-start gap-4">
                   <div className="p-2 rounded-xl bg-purple-500/20 text-purple-300 shrink-0 mt-0.5 border border-purple-400/30">
                     <GraduationCap className="w-6 h-6" />
                   </div>
                   <div>
                     <h3 className="text-sm font-black text-purple-200 uppercase tracking-wider flex items-center gap-2">
-                      <span>12th Standard Terminal Class — Alumni Archival Mode</span>
+                      <span>{selectedStandard} Terminal Class — Alumni Archival Mode</span>
                       <span className="px-2 py-0.5 rounded-full text-[10px] bg-purple-400 text-purple-950 font-black">
                         Safe Graduation
                       </span>
                     </h3>
                     <p className="text-xs text-purple-100/90 mt-1 leading-relaxed">
-                      12th Standard is the final class of the school. When graduating students from 12th Standard, existing 12th Standard students are <strong>safely moved to the Graduated Students / Alumni section</strong>. Their permanent student identity, fee history, and academic transcripts remain completely preserved in the database without overwriting or mixing with new students.
+                      {selectedStandard} is a final graduating class of the school. When graduating students from {selectedStandard}, existing students are <strong>safely moved to the Graduated Students / Alumni section</strong>. Their permanent student identity, fee history, and academic transcripts remain completely preserved in the database without overwriting or mixing with new students.
                     </p>
                   </div>
                 </div>
-              ) : selectedStandard === '11th' ? (
+              ) : isEleventhStd(selectedStandard) ? (
                 <div className="p-3.5 bg-blue-50/80 rounded-2xl border border-blue-200 text-xs text-blue-900 flex items-center justify-between">
                   <div className="flex items-center gap-2.5">
                     <ShieldAlert className="w-5 h-5 text-blue-600 shrink-0" />
                     <span>
-                      <strong>Promoting 11th Standard:</strong> Students promoted from 11th will become the incoming 12th Standard cohort for {nextAcademicYear}. Ensure previous 12th students are graduated to Alumni first.
+                      <strong>Promoting {selectedStandard}:</strong> Students promoted from {selectedStandard} will advance to <strong>{getNextStandardForUI(selectedStandard, terminalStandard)}</strong> for {nextAcademicYear}. Ensure previous {getNextStandardForUI(selectedStandard, terminalStandard)} students are graduated to Alumni first.
                     </span>
                   </div>
                   <button
                     onClick={() => {
-                      setSelectedStandard('12th');
+                      const targetTwelfth = getNextStandardForUI(selectedStandard, terminalStandard);
+                      setSelectedStandard(targetTwelfth && targetTwelfth !== 'Graduated' ? targetTwelfth : '12th');
                       setSelectedSection('All');
                     }}
                     className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-black rounded-lg cursor-pointer whitespace-nowrap"
                   >
-                    Check 12th Cohort
+                    Check {getNextStandardForUI(selectedStandard, terminalStandard)} Cohort
                   </button>
                 </div>
               ) : null}
@@ -535,16 +608,16 @@ const StudentPromotionPage = () => {
                     Select Class Standard to Promote:
                   </span>
                   <span className="text-[11px] text-slate-500 font-semibold">
-                    Nursery through 12th Standard
+                    Nursery through 12th PU Streams
                   </span>
                 </div>
 
                 <div className="flex flex-wrap gap-2">
-                  {DEFAULT_STANDARDS.map(std => {
+                  {dynamicStandardsList.map(std => {
                     const isSelected = selectedStandard === std;
                     const summary = classSummaryList.find(c => c.standard === std);
                     const count = summary?.totalStudents || 0;
-                    const isTerminal = std === terminalStandard;
+                    const isTerminal = isTerminalStd(std, terminalStandard);
 
                     return (
                       <button
@@ -578,7 +651,6 @@ const StudentPromotionPage = () => {
 
                 {/* Section-Wise Selector Bar */}
                 {(() => {
-                  const currentClassSummary = classSummaryList.find(c => c.standard === selectedStandard);
                   const sections = currentClassSummary?.sectionsDetail?.length > 0
                     ? currentClassSummary.sectionsDetail
                     : (currentClassSummary?.sections || ['A']).map(s => ({ section: s, totalStudents: currentClassSummary?.totalStudents || 0, classTeacher: '' }));
@@ -663,7 +735,7 @@ const StudentPromotionPage = () => {
                       onChange={(e) => setBatchTargetStandard(e.target.value)}
                       className="bg-slate-800 border border-slate-700 text-white rounded-lg px-2.5 py-1 text-xs font-bold cursor-pointer"
                     >
-                      {DEFAULT_STANDARDS.map(s => (
+                      {dynamicStandardsList.map(s => (
                         <option key={s} value={s}>Class {s}</option>
                       ))}
                       <option value="Graduated">Graduated / Alumni</option>
@@ -677,7 +749,7 @@ const StudentPromotionPage = () => {
                       onChange={(e) => setBatchTargetSection(e.target.value)}
                       className="bg-slate-800 border border-slate-700 text-white rounded-lg px-2.5 py-1 text-xs font-bold cursor-pointer"
                     >
-                      {['A', 'B', 'C', 'D'].map(sec => (
+                      {availableSectionOptions.map(sec => (
                         <option key={sec} value={sec}>Section {sec}</option>
                       ))}
                     </select>
@@ -735,7 +807,9 @@ const StudentPromotionPage = () => {
                 <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs">
                   <div className="text-[10px] font-black text-indigo-600 uppercase">Target Destination</div>
                   <div className="text-lg font-black text-indigo-900 mt-1 truncate">
-                    {selectedStandard === '12th' ? 'Graduated / Alumni' : `Class ${DEFAULT_STANDARDS[DEFAULT_STANDARDS.indexOf(selectedStandard) + 1] || 'Graduate'}`}
+                    {isTerminalStd(selectedStandard, terminalStandard)
+                      ? 'Graduated / Alumni'
+                      : `Class ${getNextStandardForUI(selectedStandard, terminalStandard)}`}
                   </div>
                   <div className="text-[10px] text-indigo-600 mt-0.5">For {nextAcademicYear}</div>
                 </div>
@@ -753,7 +827,7 @@ const StudentPromotionPage = () => {
                       className="bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-black cursor-pointer"
                     >
                       <option value="All">All Sections</option>
-                      {['A', 'B', 'C', 'D'].map(sec => (
+                      {availableSectionOptions.map(sec => (
                         <option key={sec} value={sec}>Section {sec}</option>
                       ))}
                     </select>
@@ -906,7 +980,7 @@ const StudentPromotionPage = () => {
                                     onChange={(e) => handleDestinationChange(student.id, 'targetStandard', e.target.value)}
                                     className="bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-black cursor-pointer"
                                   >
-                                    {DEFAULT_STANDARDS.map(s => (
+                                    {dynamicStandardsList.map(s => (
                                       <option key={s} value={s}>Class {s}</option>
                                     ))}
                                     <option value="Graduated">Graduated / Alumni</option>
@@ -923,7 +997,7 @@ const StudentPromotionPage = () => {
                                     onChange={(e) => handleDestinationChange(student.id, 'targetSection', e.target.value)}
                                     className="bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold cursor-pointer"
                                   >
-                                    {['A', 'B', 'C', 'D'].map(sec => (
+                                    {Array.from(new Set([...availableSectionOptions, dest.targetSection].filter(Boolean))).map(sec => (
                                       <option key={sec} value={sec}>Sec {sec}</option>
                                     ))}
                                   </select>
