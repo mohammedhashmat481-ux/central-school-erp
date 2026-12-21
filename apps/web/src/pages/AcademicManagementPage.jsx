@@ -860,6 +860,15 @@ export default function AcademicManagementPage() {
 
   const canManageStudents = ['admin', 'principal'].includes(String(user?.role || '').toLowerCase()) ||
     (Array.isArray(user?.permissions) && user.permissions.includes('admin_panel'));
+
+  // ── High-Performance Client Virtual Windowing / Pagination ──
+  const totalFiltered = filteredStudents.length;
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
+  const paginatedStudents = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredStudents.slice(start, start + pageSize);
+  }, [filteredStudents, currentPage, pageSize]);
+
   const getStudentRowId = (s) => s.id || s._id || s.studentId;
   const pageStudentIds = useMemo(() => paginatedStudents.map(getStudentRowId), [paginatedStudents]);
   const allPageSelected = pageStudentIds.length > 0 && pageStudentIds.every(id => selectedStudentIds.includes(id));
@@ -873,14 +882,6 @@ export default function AcademicManagementPage() {
   const toggleSelectOne = (id) => {
     setSelectedStudentIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
   };
-
-  // ── High-Performance Client Virtual Windowing / Pagination ──
-  const totalFiltered = filteredStudents.length;
-  const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
-  const paginatedStudents = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filteredStudents.slice(start, start + pageSize);
-  }, [filteredStudents, currentPage, pageSize]);
 
   // ── Dynamic Class Stats ──
   const classBreakdownMap = useMemo(() => {
