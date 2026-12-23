@@ -225,6 +225,7 @@ function App() {
             <Route path="/academics"           element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']} requiredPermission="admin_panel"><AcademicManagementPage /></ProtectedRoute>} />
             <Route path="/attendance"          element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher', 'accountant', 'receptionist']} requiredPermission="attendance"><AttendancePage /></ProtectedRoute>} />
             <Route path="/reports"             element={<ProtectedRoute allowedRoles={['admin', 'principal']} requiredPermission="reports"><DailyReportsPage /></ProtectedRoute>} />
+            <Route path="/reports/daily"       element={<ProtectedRoute allowedRoles={['admin', 'principal']} requiredPermission="reports"><DailyReportsPage /></ProtectedRoute>} />
             <Route path="/daily-reports"       element={<ProtectedRoute allowedRoles={['admin', 'principal']} requiredPermission="reports"><DailyReportsPage /></ProtectedRoute>} />
             <Route path="/ai-assist"           element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']} requiredPermission="ai_assist"><AiAssistPage /></ProtectedRoute>} />
             <Route path="/student-attendance"  element={<ProtectedRoute allowedRoles={['admin', 'principal', 'teacher']} requiredPermission="student_attendance"><StudentAttendancePage /></ProtectedRoute>} />

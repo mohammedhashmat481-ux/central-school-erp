@@ -608,7 +608,7 @@ export default function AiAssistPage() {
                               <button type="button" onClick={() => navigate('/academic-management')} className="px-2.5 py-1.5 rounded-lg bg-[#172B4D] text-white text-[11px] font-bold hover:bg-[#29456D]">Students & Classes</button>
                               <button type="button" onClick={() => navigate('/fees')} className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-bold hover:bg-slate-200">Fee Ledger</button>
                               <button type="button" onClick={() => navigate('/expenses')} className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-bold hover:bg-slate-200">Expenses</button>
-                              <button type="button" onClick={() => navigate('/reports/daily')} className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-bold hover:bg-slate-200">Daily Report</button>
+                              <button type="button" onClick={() => navigate('/reports')} className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-bold hover:bg-slate-200">Daily Report</button>
                             </div>
                           </div>
                         )}
@@ -656,7 +656,7 @@ export default function AiAssistPage() {
 
                             <button
                               type="button"
-                              onClick={() => navigate('/reports/daily')}
+                              onClick={() => navigate('/reports')}
                               className="w-full py-2 px-3 rounded-xl bg-[#172B4D] hover:bg-[#29456D] text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-2xs"
                             >
                               <span>Open Official Daily Operations Report</span>
