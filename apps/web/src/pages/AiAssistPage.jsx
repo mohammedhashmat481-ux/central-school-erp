@@ -44,7 +44,8 @@ import {
   Bell,
   BookOpen,
   CalendarCheck,
-  Clock
+  Clock,
+  GraduationCap
 } from 'lucide-react';
 
 const QUICK_ACTIONS = [
