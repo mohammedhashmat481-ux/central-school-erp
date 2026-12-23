@@ -2,6 +2,8 @@ import express from 'express';
 import PDFDocument from 'pdfkit';
 import { prisma, formatLegacyId } from '../db/prisma.js';
 import { feesStore } from '../db/feesStore.js';
+import { previousBalanceStore } from '../db/previousBalanceStore.js';
+import { paiseToRupeesNumber } from '../services/expenseService.js';
 import { protect, authorize } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
@@ -16,6 +18,7 @@ async function getAggregatedReportData(selectedDate, targetStandard, targetSecti
   const dateStr = String(selectedDate);
 
   const [
+    schoolSettings,
     classes,
     students,
     studentAttRecords,
@@ -27,6 +30,7 @@ async function getAggregatedReportData(selectedDate, targetStandard, targetSecti
     completedSessionsCount,
     pickupCount
   ] = await Promise.all([
+    prisma.schoolSettings.findFirst().catch(() => null),
     prisma.class.findMany({
       orderBy: [{ standard: 'asc' }, { section: 'asc' }]
     }),
@@ -77,10 +81,27 @@ async function getAggregatedReportData(selectedDate, targetStandard, targetSecti
   let totalHalfDayCount = 0;
   const allAbsenteesMaster = [];
 
-  const classBreakdown = classes.map(cls => {
+  // Ensure every enrolled student's (standard, section) is represented even if missing from Class master
+  const normalizedClasses = [...classes];
+  const seenKeys = new Set(classes.map(c => `${(c.standard || '').toLowerCase()}|||${(c.section || '').toLowerCase()}`));
+  for (const stu of students) {
+    const key = `${(stu.standard || '').toLowerCase()}|||${(stu.section || 'A').toLowerCase()}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      normalizedClasses.push({
+        id: `virtual-${stu.standard}-${stu.section || 'A'}`,
+        standard: stu.standard,
+        section: stu.section || 'A',
+        roomNumber: '-',
+        classTeacherName: null
+      });
+    }
+  }
+
+  const classBreakdown = normalizedClasses.map(cls => {
     const classStudents = students.filter(
       s => (s.standard || '').toLowerCase() === (cls.standard || '').toLowerCase() &&
-           (s.section || '').toLowerCase() === (cls.section || '').toLowerCase()
+           (s.section || 'A').toLowerCase() === (cls.section || 'A').toLowerCase()
     );
 
     const enrolledCount = classStudents.length;
@@ -135,7 +156,9 @@ async function getAggregatedReportData(selectedDate, targetStandard, targetSecti
 
     const markedCount = present + absent + late + halfDay;
     const denominator = markedCount > 0 ? markedCount : enrolledCount;
-    const attPct = denominator > 0 ? parseFloat((((present + late) / denominator) * 100).toFixed(1)) : 0;
+    const attPct = (markedCount > 0 && denominator > 0)
+      ? parseFloat((((present + late) / denominator) * 100).toFixed(1))
+      : 0;
 
     totalStudentsCount += enrolledCount;
     totalPresentCount += present;
@@ -150,6 +173,8 @@ async function getAggregatedReportData(selectedDate, targetStandard, targetSecti
       roomNumber: cls.roomNumber || '-',
       classTeacher: assignedFaculty,
       strength: enrolledCount,
+      markedCount,
+      isMarked: markedCount > 0,
       present,
       absent,
       late,
@@ -157,6 +182,14 @@ async function getAggregatedReportData(selectedDate, targetStandard, targetSecti
       attendancePercentage: attPct,
       absentees: classAbsentees
     };
+  });
+
+  // Sort populated classes first, then alphabetically
+  classBreakdown.sort((a, b) => {
+    if ((b.strength > 0 ? 1 : 0) !== (a.strength > 0 ? 1 : 0)) {
+      return (b.strength > 0 ? 1 : 0) - (a.strength > 0 ? 1 : 0);
+    }
+    return `${a.standard} ${a.section}`.localeCompare(`${b.standard} ${b.section}`);
   });
 
   const totalMarkedAll = totalPresentCount + totalAbsentCount + totalLateCount + totalHalfDayCount;
@@ -189,59 +222,159 @@ async function getAggregatedReportData(selectedDate, targetStandard, targetSecti
   const presentTeachers = teacherRoster.filter(t => t.status === 'Present').length;
   const leaveTeachers = teacherRoster.filter(t => t.status === 'Leave').length;
   const absentTeachers = teacherRoster.filter(t => t.status === 'Absent').length;
+  const unmarkedTeachers = teacherRoster.filter(t => t.status === 'Unmarked').length;
   const substitutesArrangedCount = teacherRoster.filter(t => t.substitute).length;
 
+  let rawReceipts = [];
   let feeReceipts = [];
   let totalFeeCollected = 0;
+  const modeBreakdown = { upi: 0, cash: 0, card: 0, online: 0, cheque: 0 };
+
+  const addModeAmount = (modeLabel, amount) => {
+    const m = String(modeLabel || '').toLowerCase();
+    const amt = Number(amount) || 0;
+    if (amt <= 0) return;
+    if (m.includes('upi') || m.includes('qr')) modeBreakdown.upi += amt;
+    else if (m.includes('cash')) modeBreakdown.cash += amt;
+    else if (m.includes('card')) modeBreakdown.card += amt;
+    else if (m.includes('cheque') || m.includes('dd')) modeBreakdown.cheque += amt;
+    else modeBreakdown.online += amt;
+  };
+
   try {
-    const allReceipts = feesStore?.data?.receipts || [];
-    feeReceipts = allReceipts.filter(r => r.status !== 'Cancelled' && r.paymentDate && r.paymentDate.startsWith(selectedDate));
-    totalFeeCollected = feeReceipts.reduce((acc, r) => acc + (Number(r.paidAmount) || 0), 0);
+    const allReceipts = (feesStore?.data?.receipts || []).filter(r => r.status !== 'Cancelled');
+    rawReceipts = allReceipts.filter(r => r.paymentDate && r.paymentDate.startsWith(selectedDate));
+
+    for (const r of rawReceipts) {
+      const amt = Number(r.paidAmount ?? r.amount ?? 0);
+      totalFeeCollected += amt;
+      if (Array.isArray(r.paymentModes) && r.paymentModes.length > 0) {
+        r.paymentModes.forEach(pm => addModeAmount(pm.mode || pm.name, pm.amount));
+      } else {
+        addModeAmount(r.mode || r.primaryMode, amt);
+      }
+    }
+
+    feeReceipts = rawReceipts.map(r => {
+      const itemNames = Array.isArray(r.items) && r.items.length > 0
+        ? r.items.map(it => it.headName).filter(Boolean).join(', ')
+        : (r.head || r.remarks || 'Tuition & School Fee');
+      return {
+        id: r.id,
+        receiptNumber: r.receiptNumber || '-',
+        studentName: r.studentName || 'Student',
+        standard: r.standard || '-',
+        section: r.section || 'A',
+        head: itemNames,
+        mode: r.primaryMode || r.mode || 'Cash',
+        amount: Number(r.paidAmount ?? r.amount ?? 0),
+        paidAmount: Number(r.paidAmount ?? r.amount ?? 0),
+        time: r.createdAt ? new Date(r.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-',
+        collector: r.collectedBy || 'Accounts Desk'
+      };
+    });
   } catch (_) {}
 
-  const sumByMode = (keyword) =>
-    feeReceipts
-      .filter(r => (r.mode || r.primaryMode || '').toLowerCase().includes(keyword))
-      .reduce((a, b) => a + (Number(b.amount ?? b.paidAmount) || 0), 0);
+  // Build genuine 7-day fee & expense trend ending on selectedDate
+  const baseDateObj = isNaN(dateObj.getTime()) ? new Date() : new Date(dateObj.getTime());
+  const trendDates = [];
+  for (let offset = 6; offset >= 0; offset--) {
+    const d = new Date(baseDateObj.getTime());
+    d.setDate(d.getDate() - offset);
+    const iso = d.toISOString().split('T')[0];
+    const shortLabel = d.toLocaleDateString('en-US', { day: '2-digit', month: 'short' });
+    trendDates.push({ date: iso, label: shortLabel });
+  }
+
+  let expenseRows7Days = [];
+  try {
+    expenseRows7Days = await prisma.expense.groupBy({
+      by: ['dateString'],
+      where: {
+        isDeleted: false,
+        dateString: { in: trendDates.map(td => td.date) }
+      },
+      _sum: { amountPaise: true },
+      _count: { id: true }
+    }).catch(() => []);
+  } catch (_) {}
+  const expenseMap7 = new Map(expenseRows7Days.map(e => [e.dateString, paiseToRupeesNumber(e._sum?.amountPaise || 0n)]));
+
+  const allActiveReceipts = (feesStore?.data?.receipts || []).filter(r => r.status !== 'Cancelled');
+  const feeTrend7Days = trendDates.map(({ date: dStr, label }) => {
+    const dayRecs = allActiveReceipts.filter(r => r.paymentDate && r.paymentDate.startsWith(dStr));
+    const collected = dayRecs.reduce((sum, r) => sum + Number(r.paidAmount ?? r.amount ?? 0), 0);
+    return {
+      date: dStr,
+      label,
+      collected,
+      receiptsCount: dayRecs.length,
+      expense: expenseMap7.get(dStr) || 0,
+      isSelected: dStr === selectedDate
+    };
+  });
+
+  // Overall fee ledger & class-wise fee breakdown for real graphs
+  let overallFeeLedger = null;
+  try {
+    const [dashFeeSummary, prevSummary] = await Promise.all([
+      feesStore.getDashboardSummary(),
+      previousBalanceStore.getSummary('all').catch(() => null)
+    ]);
+    overallFeeLedger = {
+      academicYear: dashFeeSummary.academicYear,
+      collectedToday: dashFeeSummary.collectedToday,
+      collectedThisMonth: dashFeeSummary.collectedThisMonth,
+      totalCollected: dashFeeSummary.totalCollected,
+      totalDemand: dashFeeSummary.totalDemand,
+      totalPending: dashFeeSummary.totalPending,
+      collectionRate: dashFeeSummary.collectionRate,
+      studentsWithDues: dashFeeSummary.studentsWithDues,
+      totalStudentsCount: dashFeeSummary.totalStudentsCount,
+      previousYearOutstanding: prevSummary?.totalOutstanding || 0,
+      classFeeBreakdown: (dashFeeSummary.classBreakdown || []).filter(c => c.totalStudents > 0).slice(0, 10)
+    };
+  } catch (_) {}
 
   return {
     date: selectedDate,
     weekday,
     isSimulated: false,
+    institution: {
+      schoolName: schoolSettings?.schoolName || 'Qelvora School CRM',
+      board: schoolSettings?.board || 'CBSE / State Board',
+      academicYear: schoolSettings?.academicYear || overallFeeLedger?.academicYear || '2026-2027'
+    },
     summary: {
       studentAttendance: {
         totalEnrolled: totalStudentsCount,
+        markedCount: totalMarkedAll,
         present: totalPresentCount,
         absent: totalAbsentCount,
         late: totalLateCount,
-        percentage: overallPct,
+        percentage: totalMarkedAll > 0 ? overallPct : 0,
         status: totalMarkedAll === 0 ? 'Pending' : overallPct >= 90 ? 'High' : overallPct >= 75 ? 'Moderate' : 'Low'
       },
       teacherAttendance: {
         totalTeachers: teachers.length,
+        markedCount: teachers.length - unmarkedTeachers,
         present: presentTeachers,
         absent: absentTeachers,
         onLeave: leaveTeachers,
+        unmarked: unmarkedTeachers,
         substitutesArranged: substitutesArrangedCount,
         percentage: teachers.length > 0 ? parseFloat(((presentTeachers / teachers.length) * 100).toFixed(1)) : 0
       },
       finances: {
         totalCollectedToday: totalFeeCollected,
         receiptsCount: feeReceipts.length,
-        modeBreakdown: {
-          upi: sumByMode('upi'),
-          cash: sumByMode('cash'),
-          card: sumByMode('card'),
-          online: feeReceipts
-            .filter(r => (r.mode || r.primaryMode || '').toLowerCase().includes('bank') || (r.mode || r.primaryMode || '').toLowerCase().includes('online'))
-            .reduce((a, b) => a + (Number(b.amount ?? b.paidAmount) || 0), 0)
-        }
+        modeBreakdown
       },
       academicOperations: {
         periodsScheduled: timetableCount,
         periodsConducted: completedSessionsCount,
         substituteArranged: substitutesArrangedCount,
-        activeClasses: classes.length
+        activeClasses: normalizedClasses.length
       },
       safePickup: {
         studentsDeparted: pickupCount,
@@ -250,12 +383,14 @@ async function getAggregatedReportData(selectedDate, targetStandard, targetSecti
         gateStatus: 'Active'
       }
     },
+    overallFeeLedger,
+    feeTrend7Days,
     classes: (targetStandard ? classBreakdown.filter(c => c.standard === targetStandard && (!targetSection || c.section === targetSection)) : classBreakdown),
     absenteesMaster: allAbsenteesMaster,
     teachers: teacherRoster,
     feeReceipts,
     briefingNotes: [
-      `Enrolled students across ${classes.length} class(es): ${totalStudentsCount} (${totalPresentCount} Present, ${totalAbsentCount} Absent, ${overallPct}% turnout).`,
+      `Enrolled students across ${normalizedClasses.length} class(es): ${totalStudentsCount} (${totalPresentCount} Present, ${totalAbsentCount} Absent, ${overallPct}% turnout).`,
       `Recorded student absences for ${weekday}, ${selectedDate}: ${totalAbsentCount}.`,
       `Faculty status: ${presentTeachers}/${teachers.length} Present, ${leaveTeachers} On Leave, ${substitutesArrangedCount} Substitutes assigned.`,
       `Fee collections processed on ${selectedDate}: INR ${totalFeeCollected.toLocaleString('en-IN')} across ${feeReceipts.length} receipt(s).`
@@ -293,7 +428,7 @@ router.get('/daily/pdf', async (req, res) => {
     // 1. Official Header
     doc.fontSize(16).font('Helvetica-Bold').fillColor('#172B4D').text(schoolName.toUpperCase(), { align: 'center' });
     doc.fontSize(10).font('Helvetica-Bold').fillColor('#29456D').text('OFFICIAL DAILY OPERATIONS & ATTENDANCE AUDIT REPORT', { align: 'center' });
-    doc.fontSize(8).font('Helvetica').fillColor('#64748B').text('Affiliated to CBSE / State Board | Academic Session 2026-2027', { align: 'center' });
+    doc.fontSize(8).font('Helvetica').fillColor('#64748B').text(`Affiliated to ${settings?.board || 'CBSE / State Board'} | Academic Session ${settings?.academicYear || '2026-2027'}`, { align: 'center' });
     doc.moveDown(0.2);
     doc.fontSize(8).font('Helvetica-Bold').fillColor('#1E293B').text(`REPORT DATE: ${data.weekday.toUpperCase()}, ${selectedDate}   |   GENERATED: ${new Date().toLocaleTimeString()}   |   PRINCIPAL DESK`, { align: 'center' });
     
@@ -387,7 +522,7 @@ router.get('/daily/pdf', async (req, res) => {
       doc.font('Helvetica-Bold').text((abs.studentName || '').slice(0, 24), 80, absY + 3).font('Helvetica');
       doc.text(`Class ${abs.standard}-${abs.section}`, 210, absY + 3);
       doc.text((abs.parentName || 'Parent').slice(0, 20), 270, absY + 3);
-      doc.font('Helvetica-Bold').text(abs.parentPhone || '+91 98765 00000', 380, absY + 3).font('Helvetica');
+      doc.font('Helvetica-Bold').text(abs.parentPhone || '-', 380, absY + 3).font('Helvetica');
       doc.text((abs.reason || 'Uninformed').slice(0, 16), 480, absY + 3);
       absY += 13;
     });

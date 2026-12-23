@@ -172,7 +172,12 @@ export const speakSentenceQueue = (sentences = [], language = 'en', { onSentence
 // -----------------------------------------------------------------------------
 // BROWSER SPEECH-TO-TEXT (WEB SPEECH API WITH GRACEFUL ERROR HANDLING)
 // -----------------------------------------------------------------------------
-export const createSpeechRecognition = ({ language = 'en', onResult, onError, onEnd, onStart }) => {
+export const createSpeechRecognition = (arg1 = {}, arg2 = null) => {
+  const opts = typeof arg1 === 'string'
+    ? { ...(arg2 || {}), language: arg1 }
+    : (arg1 || {});
+  const { language = 'en', onResult, onError, onEnd, onStart } = opts;
+
   const SpeechRecognition = typeof window !== 'undefined'
     ? (window.SpeechRecognition || window.webkitSpeechRecognition)
     : null;
@@ -211,7 +216,9 @@ export const createSpeechRecognition = ({ language = 'en', onResult, onError, on
     if (onResult) {
       onResult({
         final: finalTranscript,
+        finalTranscript,
         interim: interimTranscript,
+        interimTranscript,
         transcript: finalTranscript || interimTranscript
       });
     }

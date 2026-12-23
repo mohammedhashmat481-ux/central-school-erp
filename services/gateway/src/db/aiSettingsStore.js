@@ -29,8 +29,8 @@ class AiSettingsStore {
       elevenLabsApiKey: process.env.ELEVENLABS_API_KEY || '',
       elevenLabsVoiceId: process.env.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM',
       
-      // Models (never hardcoded, resolved from env or dynamic config)
-      llmModelFree: process.env.LLM_MODEL_FREE || 'gemini-1.5-flash',
+      // Models (resolved from env or dynamic config)
+      llmModelFree: process.env.LLM_MODEL_FREE || process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite',
       llmModelPremium: process.env.LLM_MODEL_PREMIUM || 'gemini-3.5-flash',
 
       // TTS Providers
@@ -62,7 +62,19 @@ class AiSettingsStore {
         const raw = fs.readFileSync(DATA_FILE, 'utf-8');
         const parsed = JSON.parse(raw);
         if (parsed.settings) {
-          this.settings = { ...this.settings, ...parsed.settings };
+          const merged = { ...this.settings, ...parsed.settings };
+          // Never allow empty persisted keys to wipe configured environment keys
+          if (!parsed.settings.geminiApiKey && process.env.GEMINI_API_KEY) {
+            merged.geminiApiKey = process.env.GEMINI_API_KEY;
+          }
+          if (!parsed.settings.elevenLabsApiKey && process.env.ELEVENLABS_API_KEY) {
+            merged.elevenLabsApiKey = process.env.ELEVENLABS_API_KEY;
+          }
+          // Upgrade legacy retired default model automatically unless customized via env
+          if (merged.llmModelFree === 'gemini-1.5-flash') {
+            merged.llmModelFree = process.env.LLM_MODEL_FREE || process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
+          }
+          this.settings = merged;
         }
         if (parsed.usageCounters) {
           this.usageCounters = parsed.usageCounters;
@@ -78,8 +90,15 @@ class AiSettingsStore {
 
   save() {
     try {
+      const settingsToPersist = { ...this.settings };
+      if (process.env.GEMINI_API_KEY && settingsToPersist.geminiApiKey === process.env.GEMINI_API_KEY) {
+        settingsToPersist.geminiApiKey = '';
+      }
+      if (process.env.ELEVENLABS_API_KEY && settingsToPersist.elevenLabsApiKey === process.env.ELEVENLABS_API_KEY) {
+        settingsToPersist.elevenLabsApiKey = '';
+      }
       const payload = {
-        settings: this.settings,
+        settings: settingsToPersist,
         usageCounters: this.usageCounters,
         usageLogs: this.usageLogs.slice(-500)
       };
@@ -90,7 +109,14 @@ class AiSettingsStore {
   }
 
   getSettings() {
-    return { ...this.settings };
+    const resolved = { ...this.settings };
+    if (!resolved.geminiApiKey && process.env.GEMINI_API_KEY) {
+      resolved.geminiApiKey = process.env.GEMINI_API_KEY;
+    }
+    if (!resolved.elevenLabsApiKey && process.env.ELEVENLABS_API_KEY) {
+      resolved.elevenLabsApiKey = process.env.ELEVENLABS_API_KEY;
+    }
+    return resolved;
   }
 
   updateSettings(updates = {}) {

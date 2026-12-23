@@ -38,17 +38,78 @@ import {
   ChevronRight,
   FileSpreadsheet,
   AlertTriangle,
-  ArrowUpRight
+  ArrowUpRight,
+  School,
+  Wallet,
+  Bell,
+  BookOpen,
+  CalendarCheck,
+  Clock
 } from 'lucide-react';
 
 const QUICK_ACTIONS = [
-  { label: "Daily Operations Report", icon: FileText, desc: "Executive audit of attendance, fees & operations", accent: "indigo" },
-  { label: "Teachers absent today", icon: Users, desc: "Check faculty attendance & substitutes", accent: "emerald" },
-  { label: "Students absent today", icon: Calendar, desc: "Class-wise or school-wide absenteeism", accent: "blue" },
-  { label: "Who has pending fees?", icon: IndianRupee, desc: "Audited fee defaulter ledger & collections", accent: "amber" },
-  { label: "Today's timetable", icon: Layers, desc: "Class & faculty period schedules", accent: "cyan" },
-  { label: "Upcoming exams", icon: Award, desc: "Term dates and examination syllabus", accent: "purple" }
+  { label: "Whole School Overview", prompt: "Give me a complete overview of the whole school", icon: School, desc: "360° snapshot: students, staff, fees, expenses & exams" },
+  { label: "Daily Operations Report", prompt: "Daily Operations Report", icon: FileText, desc: "Executive audit of today's attendance, fees & operations" },
+  { label: "Classes & Students", prompt: "Show all classes, sections & student strength", icon: GraduationCap, desc: "Class-wise strength, gender, SATS, transport & hostel" },
+  { label: "Students Absent Today", prompt: "Students absent today", icon: Calendar, desc: "Class-wise or school-wide absenteeism & attendance" },
+  { label: "Faculty & Staff Roster", prompt: "Show all teachers, departments & absent staff today", icon: Users, desc: "Teaching & non-teaching roster, leaves & substitutes" },
+  { label: "Fees & Pending Dues", prompt: "Who has pending fees & today's fee collection?", icon: IndianRupee, desc: "Collections, pending fee defaulters & previous balance" },
+  { label: "Expenses & Spending", prompt: "Show school expenses summary", icon: Wallet, desc: "Today, monthly & FY spending by category" },
+  { label: "Today's Timetable", prompt: "Today's timetable", icon: Layers, desc: "Class & faculty period schedules across school" },
+  { label: "Exams & Results", prompt: "Upcoming exams & results summary", icon: Award, desc: "Offline & online exams, date sheets & pass rates" },
+  { label: "Leave Requests", prompt: "Show pending & approved leave requests", icon: CalendarCheck, desc: "Pending approvals and active staff leaves" },
+  { label: "Homework & Classwork", prompt: "Today's homework & teacher daily work", icon: BookOpen, desc: "Recent homework, submissions & daily work logs" },
+  { label: "Notices & Safe Pickup", prompt: "Recent notices, announcements & gate safe pickup", icon: Bell, desc: "Parent circulars, broadcasts & active gate passes" }
 ];
+
+function formatInr(amount) {
+  return `₹${Number(amount || 0).toLocaleString('en-IN')}`;
+}
+
+function renderInlineBold(text) {
+  const parts = String(text || '').split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={idx} className="font-extrabold text-slate-900">{part.slice(2, -2)}</strong>;
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function FormattedAiText({ text }) {
+  const lines = String(text || '').split('\n');
+  return (
+    <div className="space-y-1.5 text-xs sm:text-sm leading-relaxed">
+      {lines.map((rawLine, i) => {
+        const line = rawLine.trim();
+        if (!line) return <div key={i} className="h-1" />;
+        if (line.startsWith('### ')) {
+          return (
+            <h4 key={i} className="text-sm font-black text-[#172B4D] pt-1 border-b border-slate-200/80 pb-1">
+              {renderInlineBold(line.slice(4))}
+            </h4>
+          );
+        }
+        if (line.startsWith('## ')) {
+          return (
+            <h3 key={i} className="text-sm sm:text-base font-black text-[#172B4D] pt-1">
+              {renderInlineBold(line.slice(3))}
+            </h3>
+          );
+        }
+        if (line.startsWith('- ') || line.startsWith('* ')) {
+          return (
+            <div key={i} className="flex items-start gap-2 pl-1">
+              <span className="text-[#172B4D] font-black mt-0.5">•</span>
+              <span className="flex-1">{renderInlineBold(line.slice(2))}</span>
+            </div>
+          );
+        }
+        return <p key={i} className="font-medium">{renderInlineBold(line)}</p>;
+      })}
+    </div>
+  );
+}
 
 const LANGUAGES = [
   { code: 'en', label: 'English' },
@@ -98,8 +159,8 @@ export default function AiAssistPage() {
     {
       id: 'welcome',
       sender: 'ai',
-      text: "Welcome to the Qelvora School AI Assistant. I can check student and faculty attendance, period timetables, fee collections, exam schedules, and generate complete Daily Operations Reports for the Principal. You can speak or type your inquiry below.",
-      spokenText: "Welcome to the Qelvora School AI Assistant. I can check attendance, fee defaulters, timetables, and generate official daily operations reports.",
+      text: "Welcome to the Qelvora School AI Assistant. I am connected live to all school modules — students & classes, faculty & staff, daily attendance, fee ledgers & previous balances, school expenses, timetables, offline & online exams, leave requests, homework, notices, and gate safe pickup. Select any card above or ask any question below.",
+      spokenText: "Welcome to the Qelvora School AI Assistant. I am connected live to all school modules across the institution. Select a quick action or ask any question.",
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ]);
@@ -139,17 +200,20 @@ export default function AiAssistPage() {
     stopSpeech();
     setOrbState('listening');
 
-    const recognition = createSpeechRecognition(language, {
+    const recognition = createSpeechRecognition({
+      language,
       onStart: () => {
         setIsListening(true);
         setOrbState('listening');
       },
-      onResult: ({ finalTranscript, interimTranscript }) => {
-        const transcript = finalTranscript || interimTranscript;
+      onResult: ({ final, finalTranscript, interim, interimTranscript }) => {
+        const finalStr = final || finalTranscript || '';
+        const interimStr = interim || interimTranscript || '';
+        const transcript = finalStr || interimStr;
         if (transcript) setInputText(transcript);
-        if (finalTranscript) {
+        if (finalStr) {
           setIsListening(false);
-          handleSendQuery(finalTranscript, 'voice_input');
+          handleSendQuery(finalStr, 'voice_input');
         }
       },
       onError: () => {
@@ -159,7 +223,7 @@ export default function AiAssistPage() {
       },
       onEnd: () => {
         setIsListening(false);
-        if (orbState === 'listening') setOrbState('idle');
+        setOrbState(prev => (prev === 'listening' ? 'idle' : prev));
       }
     });
 
@@ -423,30 +487,40 @@ export default function AiAssistPage() {
           /* ── VIEW 2: AI CONVERSATION CANVAS ── */
           <>
             {/* Quick Action Suggestion Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 mb-5">
-              {QUICK_ACTIONS.map((action, idx) => {
-                const Icon = action.icon;
-                return (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => handleSendQuery(action.label, 'card_click')}
-                    className="bg-white p-3 rounded-2xl border-2 border-slate-200/90 shadow-2xs hover:shadow-md hover:border-[#172B4D] transition-all text-left group flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="w-8 h-8 rounded-xl bg-slate-100 text-[#172B4D] group-hover:bg-[#172B4D] group-hover:text-white flex items-center justify-center mb-2 transition-colors">
-                        <Icon className="w-4 h-4" />
+            <div className="mb-5">
+              <div className="flex items-center justify-between mb-2 px-0.5">
+                <span className="text-[11px] font-black uppercase tracking-wider text-slate-500">
+                  Quick Select — All School Modules
+                </span>
+                <span className="text-[11px] font-semibold text-slate-400">
+                  Live database intelligence across 12 modules
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2.5">
+                {QUICK_ACTIONS.map((action, idx) => {
+                  const Icon = action.icon;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => handleSendQuery(action.prompt || action.label, 'card_click')}
+                      className="bg-white p-3 rounded-2xl border-2 border-slate-200/90 shadow-2xs hover:shadow-md hover:border-[#172B4D] transition-all text-left group flex flex-col justify-between cursor-pointer"
+                    >
+                      <div>
+                        <div className="w-8 h-8 rounded-xl bg-slate-100 text-[#172B4D] group-hover:bg-[#172B4D] group-hover:text-white flex items-center justify-center mb-2 transition-colors">
+                          <Icon className="w-4 h-4" />
+                        </div>
+                        <h4 className="text-xs font-black text-slate-900 group-hover:text-[#172B4D] leading-tight line-clamp-1">
+                          {action.label}
+                        </h4>
+                        <p className="text-[10px] text-slate-500 mt-1 leading-snug line-clamp-2">
+                          {action.desc}
+                        </p>
                       </div>
-                      <h4 className="text-xs font-black text-slate-900 group-hover:text-[#172B4D] leading-tight line-clamp-1">
-                        {action.label}
-                      </h4>
-                      <p className="text-[10px] text-slate-500 mt-1 leading-snug line-clamp-2">
-                        {action.desc}
-                      </p>
-                    </div>
-                  </button>
-                );
-              })}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Main Conversation Canvas */}
@@ -477,12 +551,69 @@ export default function AiAssistPage() {
                         } ${isSpeakingThis ? 'ring-2 ring-emerald-500' : ''}`}
                       >
                         {/* Display Text / Formatted Markdown */}
-                        <div className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap font-medium">
-                          {msg.text}
-                        </div>
+                        {isUser ? (
+                          <div className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap font-medium">
+                            {msg.text}
+                          </div>
+                        ) : (
+                          <FormattedAiText text={msg.text} />
+                        )}
+
+                        {/* ── SPECIAL EMBEDDED CARD: WHOLE SCHOOL 360° SNAPSHOT ── */}
+                        {msg.data?.type === 'school_overview' && (
+                          <div className="mt-3 p-3.5 bg-white rounded-2xl border-2 border-blue-200 shadow-2xs space-y-3">
+                            <div className="flex items-center justify-between pb-2 border-b border-blue-100">
+                              <span className="text-[11px] font-black uppercase tracking-wider text-[#172B4D] flex items-center gap-1.5">
+                                <School className="w-3.5 h-3.5 text-blue-600" />
+                                {msg.data.institution?.schoolName || 'School'} • Complete Live Snapshot
+                              </span>
+                              <span className="text-[10px] font-bold text-slate-500">{msg.data.institution?.academicYear}</span>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                              <div className="p-2 rounded-xl bg-blue-50 border border-blue-100">
+                                <span className="text-[10px] text-slate-500 font-bold block uppercase">Students</span>
+                                <span className="text-sm font-black text-blue-900">{msg.data.students?.activeTotal ?? 0}</span>
+                                <span className="text-[9px] text-slate-600 block font-bold">{msg.data.students?.totalClassesConfigured ?? 0} Classes</span>
+                              </div>
+                              <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-100">
+                                <span className="text-[10px] text-slate-500 font-bold block uppercase">Faculty & Staff</span>
+                                <span className="text-sm font-black text-emerald-900">{msg.data.staff?.totalTeachers ?? 0} + {msg.data.staff?.nonTeachingCount ?? 0}</span>
+                                <span className="text-[9px] text-emerald-700 block font-bold">{msg.data.attendanceToday?.teachersAbsentOrLeaveCount ?? 0} Absent Today</span>
+                              </div>
+                              <div className="p-2 rounded-xl bg-amber-50 border border-amber-100">
+                                <span className="text-[10px] text-slate-500 font-bold block uppercase">Fees Pending</span>
+                                <span className="text-sm font-black text-amber-900">{msg.data.fees ? formatInr(msg.data.fees.totalPending) : 'Restricted'}</span>
+                                <span className="text-[9px] text-amber-700 block font-bold">{msg.data.fees ? `${msg.data.fees.studentsWithDues} Defaulters` : 'Admin/Acct'}</span>
+                              </div>
+                              <div className="p-2 rounded-xl bg-rose-50 border border-rose-100">
+                                <span className="text-[10px] text-slate-500 font-bold block uppercase">FY Expenses</span>
+                                <span className="text-sm font-black text-rose-900">{formatInr(msg.data.expenses?.fyAmount)}</span>
+                                <span className="text-[9px] text-rose-700 block font-bold">{msg.data.expenses?.fyCount ?? 0} Entries</span>
+                              </div>
+                            </div>
+
+                            {msg.data.students?.classSectionBreakdown?.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {msg.data.students.classSectionBreakdown.slice(0, 12).map((c, idx) => (
+                                  <span key={idx} className="px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-700">
+                                    {c.standard}-{c.section}: {c.students}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap gap-2">
+                              <button type="button" onClick={() => navigate('/academic-management')} className="px-2.5 py-1.5 rounded-lg bg-[#172B4D] text-white text-[11px] font-bold hover:bg-[#29456D]">Students & Classes</button>
+                              <button type="button" onClick={() => navigate('/fees')} className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-bold hover:bg-slate-200">Fee Ledger</button>
+                              <button type="button" onClick={() => navigate('/expenses')} className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-bold hover:bg-slate-200">Expenses</button>
+                              <button type="button" onClick={() => navigate('/reports/daily')} className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-bold hover:bg-slate-200">Daily Report</button>
+                            </div>
+                          </div>
+                        )}
 
                         {/* ── SPECIAL EMBEDDED CARD: OFFICIAL DAILY REPORT BRIEFING ── */}
-                        {isDailyReport && msg.data && (
+                        {msg.data?.type === 'daily_report' && msg.data.studentAttendance && (
                           <div className="mt-3 p-3.5 bg-white rounded-2xl border-2 border-indigo-200 shadow-2xs">
                             <div className="flex items-center justify-between pb-2 mb-2 border-b border-indigo-100">
                               <span className="text-[11px] font-black uppercase tracking-wider text-indigo-950 flex items-center gap-1.5">
@@ -495,27 +626,27 @@ export default function AiAssistPage() {
                             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3 text-center">
                               <div className="p-2 rounded-xl bg-blue-50 border border-blue-100">
                                 <span className="text-[10px] text-slate-500 font-bold block uppercase">Student Body</span>
-                                <span className="text-xs font-black text-blue-900">{msg.data.studentAttendance?.turnoutPercentage || 97.9}%</span>
-                                <span className="text-[9px] text-emerald-700 block font-bold">{msg.data.studentAttendance?.present || 379} Present</span>
+                                <span className="text-xs font-black text-blue-900">{msg.data.studentAttendance.turnoutPercentage ?? 0}%</span>
+                                <span className="text-[9px] text-emerald-700 block font-bold">{msg.data.studentAttendance.present ?? 0} / {msg.data.studentAttendance.totalEnrolled ?? 0}</span>
                               </div>
                               <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-100">
                                 <span className="text-[10px] text-slate-500 font-bold block uppercase">Faculty Roster</span>
-                                <span className="text-xs font-black text-emerald-900">{msg.data.facultyAttendance?.present || 5}/{msg.data.facultyAttendance?.totalFaculty || 6}</span>
-                                <span className="text-[9px] text-indigo-700 block font-bold">1 Substituted</span>
+                                <span className="text-xs font-black text-emerald-900">{msg.data.facultyAttendance?.present ?? 0}/{msg.data.facultyAttendance?.totalFaculty ?? 0}</span>
+                                <span className="text-[9px] text-indigo-700 block font-bold">{msg.data.facultyAttendance?.substitutesCount ?? 0} Substituted</span>
                               </div>
                               <div className="p-2 rounded-xl bg-amber-50 border border-amber-100">
                                 <span className="text-[10px] text-slate-500 font-bold block uppercase">Fee Collection</span>
-                                <span className="text-xs font-black text-amber-900">₹{(msg.data.finance?.totalCollectedToday || 25700).toLocaleString('en-IN')}</span>
-                                <span className="text-[9px] text-slate-600 block font-bold">3 Receipts</span>
+                                <span className="text-xs font-black text-amber-900">{formatInr(msg.data.finance?.totalCollectedToday ?? 0)}</span>
+                                <span className="text-[9px] text-slate-600 block font-bold">{msg.data.finance?.receiptsCount ?? 0} Receipts</span>
                               </div>
                               <div className="p-2 rounded-xl bg-slate-50 border border-slate-200">
                                 <span className="text-[10px] text-slate-500 font-bold block uppercase">Operations</span>
-                                <span className="text-xs font-black text-slate-900">{msg.data.academicOperations?.periodsConducted || 76}/{msg.data.academicOperations?.periodsScheduled || 78}</span>
-                                <span className="text-[9px] text-emerald-700 block font-bold">Gate Secured</span>
+                                <span className="text-xs font-black text-slate-900">{msg.data.academicOperations?.periodsScheduled ?? 0} Periods</span>
+                                <span className="text-[9px] text-emerald-700 block font-bold">{msg.data.academicOperations?.activeClasses ?? 0} Classes Active</span>
                               </div>
                             </div>
 
-                            {msg.data.facultyAttendance?.substituteArranged && (
+                            {msg.data.facultyAttendance?.substituteArranged && msg.data.facultyAttendance.substituteArranged !== 'None assigned' && (
                               <div className="p-2 rounded-xl bg-indigo-50/70 border border-indigo-100 text-[11px] text-indigo-900 font-semibold mb-3 flex items-center gap-1.5">
                                 <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
                                 <span>Period Substitution: {msg.data.facultyAttendance.substituteArranged}</span>
@@ -536,13 +667,15 @@ export default function AiAssistPage() {
                         {/* Special Data Pills: Absent Teachers & Substitutes */}
                         {msg.data && msg.data.absentNames && !isDailyReport && (
                           <div className="mt-2.5 pt-2 border-t border-slate-200">
-                            <div className="flex flex-wrap gap-1.5 mb-2">
-                              {msg.data.absentNames.map((name, i) => (
-                                <span key={i} className="px-2.5 py-1 rounded-lg text-[11px] font-black bg-rose-50 text-rose-700 border border-rose-200">
-                                  Absent: {name}
-                                </span>
-                              ))}
-                            </div>
+                            {msg.data.absentNames.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 mb-2">
+                                {msg.data.absentNames.map((name, i) => (
+                                  <span key={i} className="px-2.5 py-1 rounded-lg text-[11px] font-black bg-rose-50 text-rose-700 border border-rose-200">
+                                    Absent: {name}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                             {msg.data.substitutes && msg.data.substitutes.length > 0 && (
                               <div className="text-[11px] text-indigo-800 font-bold bg-indigo-50 p-2 rounded-xl border border-indigo-100 flex items-center gap-1 mb-2">
                                 <Sparkles className="w-3 h-3 text-indigo-600" />
@@ -560,15 +693,59 @@ export default function AiAssistPage() {
                           </div>
                         )}
 
-                        {/* Special Data Pills: Fee Defaulters */}
-                        {msg.data && msg.data.totalDefaulters && (
+                        {/* Quick Navigation Links for Module Responses */}
+                        {msg.data?.type === 'classes_students' && (
                           <div className="mt-2.5 pt-2 border-t border-slate-200">
-                            <button
-                              type="button"
-                              onClick={() => navigate('/fees')}
-                              className="inline-flex items-center gap-1 text-[11px] font-bold text-[#172B4D] hover:underline"
-                            >
+                            <button type="button" onClick={() => navigate('/academic-management')} className="inline-flex items-center gap-1 text-[11px] font-bold text-[#172B4D] hover:underline">
+                              <span>Open Academic Management & Student Roster</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                        {msg.data?.type === 'student_attendance' && (
+                          <div className="mt-2.5 pt-2 border-t border-slate-200">
+                            <button type="button" onClick={() => navigate('/student-attendance')} className="inline-flex items-center gap-1 text-[11px] font-bold text-[#172B4D] hover:underline">
+                              <span>Open Student Attendance Register</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                        {msg.data?.type === 'fees_ledger' && (
+                          <div className="mt-2.5 pt-2 border-t border-slate-200">
+                            <button type="button" onClick={() => navigate('/fees')} className="inline-flex items-center gap-1 text-[11px] font-bold text-[#172B4D] hover:underline">
                               <span>Open Fee Management Ledger</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                        {msg.data?.type === 'expenses_summary' && (
+                          <div className="mt-2.5 pt-2 border-t border-slate-200">
+                            <button type="button" onClick={() => navigate('/expenses')} className="inline-flex items-center gap-1 text-[11px] font-bold text-[#172B4D] hover:underline">
+                              <span>Open Expense Management</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                        {msg.data?.type === 'exams_results' && (
+                          <div className="mt-2.5 pt-2 border-t border-slate-200 flex gap-3">
+                            <button type="button" onClick={() => navigate('/examination')} className="inline-flex items-center gap-1 text-[11px] font-bold text-[#172B4D] hover:underline">
+                              <span>Offline Examinations</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                            <button type="button" onClick={() => navigate('/online-exam')} className="inline-flex items-center gap-1 text-[11px] font-bold text-[#172B4D] hover:underline">
+                              <span>Online Examinations</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                        {msg.data?.type === 'notices_pickup' && (
+                          <div className="mt-2.5 pt-2 border-t border-slate-200 flex gap-3">
+                            <button type="button" onClick={() => navigate('/parent-notices')} className="inline-flex items-center gap-1 text-[11px] font-bold text-[#172B4D] hover:underline">
+                              <span>Parent Notices</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                            <button type="button" onClick={() => navigate('/safe-pickup')} className="inline-flex items-center gap-1 text-[11px] font-bold text-[#172B4D] hover:underline">
+                              <span>Safe Pickup Gate</span>
                               <ChevronRight className="w-3 h-3" />
                             </button>
                           </div>

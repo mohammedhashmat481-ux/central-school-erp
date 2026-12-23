@@ -60,7 +60,7 @@ export default function AiAssistantSettingsTab() {
         const s = settingsRes.settings;
         setSettings(s);
         setTier(s.tier || 'free');
-        setLlmModelFree(s.llmModelFree || 'gemini-1.5-flash');
+        setLlmModelFree(s.llmModelFree || 'gemini-3.1-flash-lite');
         setLlmModelPremium(s.llmModelPremium || 'gemini-3.5-flash');
         setTtsProviderFree(s.ttsProviderFree || 'browser');
         setTtsProviderPremium(s.ttsProviderPremium || 'gemini');
@@ -350,7 +350,7 @@ export default function AiAssistantSettingsTab() {
                   value={llmModelFree}
                   onChange={(e) => setLlmModelFree(e.target.value)}
                   className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                  placeholder="gemini-1.5-flash"
+                  placeholder="gemini-3.1-flash-lite"
                   required
                 />
                 <p className="text-[11px] text-slate-400 mt-1">Configurable via LLM_MODEL_FREE</p>

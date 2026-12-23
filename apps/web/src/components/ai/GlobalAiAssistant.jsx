@@ -36,11 +36,18 @@ import {
 } from 'lucide-react';
 
 const QUICK_CHIPS = [
+  "Whole school overview",
+  "Daily Operations Report",
+  "Classes & students",
   "Teachers absent today",
   "Students absent today",
-  "Fee defaulters",
+  "Fees & pending dues",
+  "School expenses",
   "Today's timetable",
-  "Upcoming exams"
+  "Exams & results",
+  "Leave requests",
+  "Homework & classwork",
+  "Notices & safe pickup"
 ];
 
 const LANGUAGES = [
@@ -326,14 +333,19 @@ export default function GlobalAiAssistant() {
     });
   };
 
-  // Role checking: Hide AI Assistant from teachers
+  // Role checking: Only show School-Wide AI Assistant to Admin / Principal / ai_assist permission
   const userRoleLower = user?.role?.toLowerCase() || '';
+  const userPerms = Array.isArray(user?.permissions) ? user.permissions : [];
   const isAdmin =
     userRoleLower.includes('admin') ||
     userRoleLower === 'principal' ||
     userRoleLower === 'superadmin' ||
+    userRoleLower === 'management' ||
     Boolean(user?.isAdmin) ||
-    Boolean(user?.grantAdminPrivilege);
+    Boolean(user?.grantAdminPrivilege) ||
+    userPerms.includes('all') ||
+    userPerms.includes('ai_assist') ||
+    userPerms.includes('admin_panel');
   const isTeacher = !isAdmin && (
     userRoleLower === 'teacher' ||
     userRoleLower.includes('teacher') ||
@@ -343,9 +355,9 @@ export default function GlobalAiAssistant() {
     userRoleLower === 'hod'
   );
 
-  // Do not show on auth pages, unauthenticated users, on dedicated /ai-assist page, or for teachers
+  // Do not show on auth pages, unauthenticated users, on dedicated /ai-assist page, or non-admin/teacher/student/parent roles
   const isAuthPage = location.pathname === '/login' || location.pathname === '/register' || location.pathname === '/profile-selection';
-  if (isAuthPage || !isAuthenticated || location.pathname === '/ai-assist' || isTeacher) {
+  if (isAuthPage || !isAuthenticated || location.pathname === '/ai-assist' || isTeacher || !isAdmin) {
     return null;
   }
 
@@ -406,7 +418,7 @@ export default function GlobalAiAssistant() {
                   if (!isMuted) stopAllSpeech();
                 }}
                 className={`p-1.5 rounded-lg text-xs transition-colors ${
-                  isMuted ? 'bg-rose-500/20 text-rose-300' : 'hover:bg-white/10 text-blue-200'
+                  isMuted ? 'bg-rose-100 text-rose-600' : 'hover:bg-slate-100 text-slate-600'
                 }`}
                 title={isMuted ? 'Unmute Audio' : 'Mute Audio'}
               >
@@ -417,7 +429,7 @@ export default function GlobalAiAssistant() {
               <select
                 value={language}
                 onChange={(e) => setLanguage(e.target.value)}
-                className="bg-[#29456D] text-white text-[11px] font-bold px-2 py-1 rounded-lg border border-white/10 outline-none cursor-pointer"
+                className="bg-slate-100 text-slate-800 text-[11px] font-bold px-2 py-1 rounded-lg border border-slate-200 outline-none cursor-pointer"
               >
                 {LANGUAGES.map(l => (
                   <option key={l.code} value={l.code}>{l.label}</option>
@@ -431,7 +443,7 @@ export default function GlobalAiAssistant() {
                   stopAllSpeech();
                   setIsOpen(false);
                 }}
-                className="p-1.5 rounded-lg hover:bg-white/10 text-slate-300 hover:text-white transition-colors"
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-900 transition-colors"
                 title="Minimize Assistant"
               >
                 <X className="w-4 h-4" />
@@ -593,11 +605,11 @@ export default function GlobalAiAssistant() {
                           </div>
                         )}
 
-                        {msg.data && msg.data.absentees && (
+                        {msg.data && msg.data.absentees && msg.data.absentees.length > 0 && (
                           <div className="mt-2 pt-2 border-t border-slate-100 space-y-1">
-                            {msg.data.absentees.slice(0, 3).map((stu, i) => (
+                            {msg.data.absentees.slice(0, 10).map((stu, i) => (
                               <div key={i} className="text-[10px] font-semibold text-slate-600 flex justify-between">
-                                <span>• {stu.name} (Roll {stu.rollNumber})</span>
+                                <span>• {stu.name} ({stu.standard}-{stu.section}, Roll {stu.rollNumber})</span>
                                 <span className="text-rose-600">{stu.reason || 'Absent'}</span>
                               </div>
                             ))}

@@ -37,8 +37,233 @@ import {
   ExternalLink,
   FileText,
   FileCheck2,
-  BadgeCheck
+  BadgeCheck,
+  BarChart3,
+  PieChart
 } from 'lucide-react';
+
+const formatCurrency = (val) => `₹${Number(val || 0).toLocaleString('en-IN')}`;
+
+function FeeAnalyticsCharts({ reportData }) {
+  const finances = reportData?.summary?.finances || {};
+  const modes = finances.modeBreakdown || {};
+  const trend = Array.isArray(reportData?.feeTrend7Days) ? reportData.feeTrend7Days : [];
+  const ledger = reportData?.overallFeeLedger || null;
+
+  const modeSlices = [
+    { label: 'UPI / QR', value: Number(modes.upi || 0), color: '#4F46E5', pill: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
+    { label: 'Cash', value: Number(modes.cash || 0), color: '#10B981', pill: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+    { label: 'Online / Bank', value: Number(modes.online || 0), color: '#0EA5E9', pill: 'bg-sky-50 text-sky-800 border-sky-200' },
+    { label: 'Card', value: Number(modes.card || 0), color: '#F59E0B', pill: 'bg-amber-50 text-amber-800 border-amber-200' },
+    { label: 'Cheque / DD', value: Number(modes.cheque || 0), color: '#EC4899', pill: 'bg-pink-50 text-pink-800 border-pink-200' }
+  ];
+
+  const totalTodayModes = modeSlices.reduce((s, m) => s + m.value, 0);
+  const maxTrendVal = Math.max(1, ...trend.map(t => Math.max(Number(t.collected || 0), Number(t.expense || 0))));
+
+  // SVG Donut ring computation (r = 38, circumference = 2 * PI * 38 ≈ 238.76)
+  const radius = 38;
+  const circumference = 2 * Math.PI * radius;
+  let runningOffset = 0;
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      {/* Left: 7-Day Fee Collection & Expense Bar Graph */}
+      <div className="lg:col-span-7 bg-gradient-to-br from-white via-indigo-50/30 to-blue-50/30 rounded-2xl border border-indigo-200/80 p-4 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h3 className="text-xs font-black uppercase tracking-wider text-[#172B4D] flex items-center gap-1.5">
+              <BarChart3 className="w-4 h-4 text-indigo-600" />
+              7-Day Fee Collection Trend
+            </h3>
+            <p className="text-[11px] text-slate-500 font-medium">Daily fee revenue leading up to {reportData?.date || 'selected date'}</p>
+          </div>
+          <div className="flex items-center gap-3 text-[10px] font-bold">
+            <span className="inline-flex items-center gap-1 text-indigo-800">
+              <span className="w-2.5 h-2.5 rounded-sm bg-gradient-to-t from-indigo-600 to-blue-400 inline-block" />
+              Fee Collected
+            </span>
+            <span className="inline-flex items-center gap-1 text-rose-700">
+              <span className="w-2.5 h-2.5 rounded-sm bg-rose-400 inline-block" />
+              Expense
+            </span>
+          </div>
+        </div>
+
+        {trend.length > 0 ? (
+          <div className="w-full pt-2">
+            <svg viewBox="0 0 490 175" className="w-full h-44 overflow-visible" role="img" aria-label="7-Day Fee Collection Bar Chart">
+              <defs>
+                <linearGradient id="feeBarGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#6366F1" />
+                  <stop offset="100%" stopColor="#2563EB" />
+                </linearGradient>
+                <linearGradient id="feeBarSelected" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#10B981" />
+                  <stop offset="100%" stopColor="#059669" />
+                </linearGradient>
+              </defs>
+
+              {[0.25, 0.5, 0.75, 1].map((ratio, idx) => {
+                const y = 135 - ratio * 105;
+                return (
+                  <g key={idx}>
+                    <line x1="12" y1={y} x2="480" y2={y} stroke="#E2E8F0" strokeDasharray="3 3" strokeWidth="1" />
+                  </g>
+                );
+              })}
+              <line x1="12" y1="135" x2="480" y2="135" stroke="#CBD5E1" strokeWidth="1.5" />
+
+              {trend.map((pt, idx) => {
+                const slotWidth = 468 / trend.length;
+                const xCenter = 12 + slotWidth * idx + slotWidth / 2;
+                const colAmt = Number(pt.collected || 0);
+                const expAmt = Number(pt.expense || 0);
+                const barH = colAmt > 0 ? Math.max(8, (colAmt / maxTrendVal) * 105) : 3;
+                const expH = expAmt > 0 ? Math.max(6, (expAmt / maxTrendVal) * 105) : 0;
+                const colY = 135 - barH;
+                const expY = 135 - expH;
+
+                return (
+                  <g key={pt.date || idx}>
+                    {/* Collected Fee Bar */}
+                    <rect
+                      x={xCenter - 15}
+                      y={colY}
+                      width="20"
+                      height={barH}
+                      rx="5"
+                      fill={pt.isSelected ? 'url(#feeBarSelected)' : colAmt > 0 ? 'url(#feeBarGrad)' : '#E2E8F0'}
+                    />
+                    {/* Expense Bar */}
+                    {expH > 0 && (
+                      <rect
+                        x={xCenter + 7}
+                        y={expY}
+                        width="10"
+                        height={expH}
+                        rx="3"
+                        fill="#FB7185"
+                      />
+                    )}
+                    {/* Value Label */}
+                    {colAmt > 0 && (
+                      <text
+                        x={xCenter - 5}
+                        y={Math.max(14, colY - 5)}
+                        textAnchor="middle"
+                        fontSize="9.5"
+                        fontWeight="800"
+                        fill={pt.isSelected ? '#047857' : '#312E81'}
+                      >
+                        ₹{colAmt >= 1000 ? `${(colAmt / 1000).toFixed(colAmt % 1000 === 0 ? 0 : 1)}k` : colAmt}
+                      </text>
+                    )}
+                    {/* Date Label */}
+                    <text
+                      x={xCenter}
+                      y="153"
+                      textAnchor="middle"
+                      fontSize="9.5"
+                      fontWeight={pt.isSelected ? '900' : '600'}
+                      fill={pt.isSelected ? '#172B4D' : '#64748B'}
+                    >
+                      {pt.label}
+                    </text>
+                    {pt.isSelected && (
+                      <text x={xCenter} y="166" textAnchor="middle" fontSize="8" fontWeight="800" fill="#059669">
+                        SELECTED
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+        ) : (
+          <div className="h-40 flex items-center justify-center text-xs text-slate-400 font-semibold">
+            No historical fee timeline available yet.
+          </div>
+        )}
+      </div>
+
+      {/* Right: Payment Mode Donut + Academic Year Collection Progress */}
+      <div className="lg:col-span-5 bg-gradient-to-br from-white via-emerald-50/30 to-amber-50/30 rounded-2xl border border-emerald-200/80 p-4 shadow-2xs flex flex-col justify-between gap-3">
+        <div>
+          <h3 className="text-xs font-black uppercase tracking-wider text-[#172B4D] flex items-center gap-1.5 mb-2">
+            <PieChart className="w-4 h-4 text-emerald-600" />
+            Payment Modes & Annual Progress
+          </h3>
+
+          <div className="flex items-center gap-4">
+            <div className="relative w-24 h-24 shrink-0 flex items-center justify-center">
+              <svg viewBox="0 0 100 100" className="w-24 h-24 -rotate-90">
+                <circle cx="50" cy="50" r={radius} fill="none" stroke="#E2E8F0" strokeWidth="12" />
+                {totalTodayModes > 0 && modeSlices.filter(s => s.value > 0).map((slice, idx) => {
+                  const len = (slice.value / totalTodayModes) * circumference;
+                  const dashArray = `${len} ${circumference - len}`;
+                  const dashOffset = -runningOffset;
+                  runningOffset += len;
+                  return (
+                    <circle
+                      key={idx}
+                      cx="50"
+                      cy="50"
+                      r={radius}
+                      fill="none"
+                      stroke={slice.color}
+                      strokeWidth="12"
+                      strokeDasharray={dashArray}
+                      strokeDashoffset={dashOffset}
+                    />
+                  );
+                })}
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                <span className="text-[9px] font-bold uppercase text-slate-400">Today</span>
+                <span className="text-[11px] font-black text-[#172B4D]">
+                  {formatCurrency(finances.totalCollectedToday || 0)}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex-1 grid grid-cols-1 gap-1">
+              {modeSlices.map((m, idx) => (
+                <div key={idx} className="flex items-center justify-between text-[11px] font-semibold">
+                  <span className="flex items-center gap-1.5 text-slate-700">
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: m.color }} />
+                    {m.label}
+                  </span>
+                  <span className="font-black text-slate-900">{formatCurrency(m.value)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Academic Year Fee Collection Bar */}
+        {ledger && (
+          <div className="pt-2.5 border-t border-slate-200/80 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-bold">
+              <span className="text-slate-600">Session Collection ({ledger.academicYear})</span>
+              <span className="text-emerald-700 font-black">{ledger.collectionRate ?? 0}% Recovered</span>
+            </div>
+            <div className="w-full h-2.5 bg-rose-100 rounded-full overflow-hidden border border-slate-200">
+              <div
+                className="h-full bg-gradient-to-r from-emerald-500 via-teal-500 to-indigo-600 rounded-full transition-all"
+                style={{ width: `${Math.min(100, Number(ledger.collectionRate || 0))}%` }}
+              />
+            </div>
+            <div className="flex flex-wrap justify-between text-[10px] font-bold text-slate-600 gap-1">
+              <span className="text-emerald-700">Collected: {formatCurrency(ledger.totalCollected)}</span>
+              <span className="text-rose-700">Pending: {formatCurrency(ledger.totalPending)} ({ledger.studentsWithDues || 0} dues)</span>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export default function DailyReportsPage() {
   const { user } = useAuth();
@@ -237,7 +462,7 @@ export default function DailyReportsPage() {
       // 1. Official Header Banner
       masterRows.push([schoolName]);
       masterRows.push(['OFFICIAL DAILY INSTITUTIONAL OPERATIONS & ATTENDANCE AUDIT REPORT']);
-      masterRows.push(['Affiliated to CBSE / State Board | Academic Session: 2026-2027']);
+      masterRows.push([`Affiliated to ${reportData?.institution?.board || 'CBSE / State Board'} | Academic Session: ${reportData?.institution?.academicYear || '2026-2027'}`]);
       masterRows.push([`REPORT DATE: ${formattedDateTitle.toUpperCase()} | GENERATED AT: ${new Date().toLocaleTimeString()} | AUTHOR: PRINCIPAL OFFICE`]);
       masterRows.push([]); // blank
 
@@ -257,36 +482,36 @@ export default function DailyReportsPage() {
       const stuSummary = summary.studentAttendance || {};
       masterRows.push([
         'Student Body (All Classes)',
-        stuSummary.totalEnrolled || 0,
-        stuSummary.present || 0,
-        stuSummary.absent || 0,
-        stuSummary.late || 0,
-        `${stuSummary.percentage || 0}%`,
-        (stuSummary.percentage || 0) >= 90 ? 'NORMAL / HIGH' : 'ATTENTION REQUIRED',
-        'Parent notices logged for all absentees'
+        stuSummary.totalEnrolled ?? 0,
+        stuSummary.present ?? 0,
+        stuSummary.absent ?? 0,
+        stuSummary.late ?? 0,
+        stuSummary.markedCount > 0 ? `${stuSummary.percentage ?? 0}%` : 'Pending',
+        stuSummary.markedCount === 0 ? 'ATTENDANCE PENDING' : (stuSummary.percentage ?? 0) >= 90 ? 'NORMAL / HIGH' : 'ATTENTION REQUIRED',
+        stuSummary.markedCount > 0 ? 'Verified attendance register' : 'Not yet marked for selected date'
       ]);
 
       const facSummary = summary.teacherAttendance || {};
       masterRows.push([
         'Faculty & Staff',
-        facSummary.totalTeachers || 0,
-        facSummary.present || 0,
-        facSummary.onLeave || 0,
-        facSummary.absent || 0,
-        `${facSummary.percentage || 0}%`,
-        (facSummary.onLeave || 0) > 0 ? `${facSummary.substitutesArranged || 1} Substitute Assigned` : 'FULL FACULTY PRESENT',
-        'All class periods covered & assigned'
+        facSummary.totalTeachers ?? 0,
+        facSummary.present ?? 0,
+        facSummary.onLeave ?? 0,
+        facSummary.absent ?? 0,
+        `${facSummary.percentage ?? 0}%`,
+        (facSummary.onLeave || 0) > 0 ? `${facSummary.substitutesArranged ?? 0} Substitute(s) Assigned` : (facSummary.markedCount > 0 ? 'FACULTY VERIFIED' : 'MARKING PENDING'),
+        'Live faculty roster synced'
       ]);
 
       const finSummary = summary.finances || {};
       masterRows.push([
         'Fee Revenue Today',
-        `INR ${(finSummary.totalCollectedToday || 0).toLocaleString('en-IN')}`,
-        `${finSummary.receiptsCount || 0} Receipts Issued`,
-        `UPI: INR ${(finSummary.modeBreakdown?.upi || 0).toLocaleString('en-IN')}`,
-        `Cash: INR ${(finSummary.modeBreakdown?.cash || 0).toLocaleString('en-IN')}`,
-        '100% Reconciled',
-        'ACCOUNTS BALANCED',
+        `INR ${(finSummary.totalCollectedToday ?? 0).toLocaleString('en-IN')}`,
+        `${finSummary.receiptsCount ?? 0} Receipt(s) Issued`,
+        `UPI: INR ${(finSummary.modeBreakdown?.upi ?? 0).toLocaleString('en-IN')}`,
+        `Cash: INR ${(finSummary.modeBreakdown?.cash ?? 0).toLocaleString('en-IN')}`,
+        'Verified',
+        'ACCOUNTS RECONCILED',
         'Day ledger closed & verified'
       ]);
       masterRows.push([]); // blank
@@ -365,10 +590,10 @@ export default function DailyReportsPage() {
             a.studentName,
             `Class ${a.standard}-${a.section}`,
             a.parentName || 'Parent / Guardian',
-            a.parentPhone || '+91 98765 00000',
+            a.parentPhone || '-',
             a.reason || 'Uninformed',
-            'Notice Dispatched',
-            a.timeMarked || '08:30 AM'
+            'Logged',
+            a.timeMarked || '-'
           ]);
         });
       } else {
@@ -513,9 +738,9 @@ export default function DailyReportsPage() {
           'Student Full Name': a.studentName,
           'Grade & Section': `Class ${a.standard}-${a.section}`,
           'Parent / Guardian': a.parentName || 'Parent',
-          'Parent Phone Number': a.parentPhone || '+91 98765 00000',
+          'Parent Phone Number': a.parentPhone || '-',
           'Reason for Absence': a.reason || 'Uninformed',
-          'Time Marked': a.timeMarked || '08:30 AM'
+          'Time Marked': a.timeMarked || '-'
         }));
         const wsAbs = XLSX.utils.json_to_sheet(absExportData);
         wsAbs['!cols'] = [
@@ -738,446 +963,601 @@ export default function DailyReportsPage() {
         </header>
 
         {/* ================================================================= */}
-        {/* VIEW 1: OFFICIAL FORMAL SCHOOL REPORT SHEET (EXECUTIVE LETTERHEAD) */}
+        {/* VIEW 1: OFFICIAL FORMAL SCHOOL REPORT SHEET (CLASSIC + COLORFUL)  */}
         {/* ================================================================= */}
         {viewMode === 'document' ? (
-          <div className="bg-white rounded-3xl border-2 border-slate-300 shadow-xl p-6 sm:p-10 max-w-5xl mx-auto my-2 text-slate-900 font-sans print:border-none print:shadow-none print:p-0">
-            
-            {/* 1. Official School Letterhead Header */}
-            <div className="border-b-4 border-[#172B4D] pb-5 mb-6 text-center relative">
-              <div className="flex items-center justify-between gap-4 mb-2">
-                <div className="w-16 h-16 rounded-2xl bg-[#172B4D] text-white flex items-center justify-center p-2 shadow-xs shrink-0">
-                  {schoolSettings.schoolLogo ? (
-                    <img src={schoolSettings.schoolLogo} alt="Logo" className="w-full h-full object-contain" />
-                  ) : (
-                    <Building2 className="w-9 h-9 text-blue-200" />
-                  )}
-                </div>
+          <div className="bg-white rounded-3xl border border-slate-300 shadow-xl overflow-hidden max-w-5xl mx-auto my-2 text-slate-900 font-sans print:border-none print:shadow-none">
+            {/* Classic Institutional Accent Top Strip */}
+            <div className="h-2.5 w-full bg-gradient-to-r from-[#172B4D] via-indigo-600 to-emerald-500" />
 
-                <div className="flex-1 text-center">
-                  <h1 className="text-2xl sm:text-3xl font-black text-[#172B4D] tracking-tight uppercase">
-                    {schoolSettings.schoolName}
-                  </h1>
-                  <p className="text-xs sm:text-sm font-extrabold text-[#29456D] uppercase tracking-widest mt-0.5">
-                    DAILY INSTITUTIONAL OPERATIONS & ATTENDANCE AUDIT REPORT
-                  </p>
-                  <p className="text-[11px] text-slate-500 font-medium">
-                    Recognized & Affiliated to Central Board of Secondary Education (CBSE) / State Educational Board
-                  </p>
-                </div>
-
-                <div className="w-16 h-16 rounded-2xl border-2 border-dashed border-slate-300 flex flex-col items-center justify-center text-[10px] text-slate-400 font-bold uppercase shrink-0">
-                  <span>School</span>
-                  <span>Seal</span>
-                </div>
-              </div>
-
-              {/* Sub-bar with Date & Audit Meta */}
-              <div className="mt-4 pt-3 border-t border-slate-200 flex flex-wrap justify-between items-center text-xs font-bold text-slate-700 bg-slate-50 px-4 py-2 rounded-xl">
-                <span>📅 <strong>Report Date:</strong> {formattedDateTitle}</span>
-                <span>🏫 <strong>Academic Session:</strong> 2026-2027</span>
-                <span>⏱️ <strong>Generated:</strong> {new Date().toLocaleTimeString()}</span>
-                <span>📋 <strong>Authority:</strong> Principal Office</span>
-              </div>
-            </div>
-
-            {/* 2. SECTION 1: Executive Operations Summary Box */}
-            <div className="mb-6">
-              <div className="flex items-center gap-2 mb-2 pb-1 border-b-2 border-slate-200">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#172B4D]" />
-                <h2 className="text-xs font-black uppercase tracking-wider text-[#172B4D]">
-                  1. Executive Institutional Operations Summary
-                </h2>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {/* Student Attendance Summary Block */}
-                <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50/40">
-                  <span className="text-[11px] font-extrabold text-[#172B4D] uppercase tracking-wider block mb-1">
-                    Student Turnout (All Grades)
-                  </span>
-                  <div className="flex items-baseline gap-2 mb-1">
-                    <span className="text-2xl font-black text-[#172B4D]">
-                      {summary?.studentAttendance?.percentage || 94.2}%
-                    </span>
-                    <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded">
-                      {summary?.studentAttendance?.present || 358} Present
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-600 font-semibold space-y-0.5">
-                    <p>• Total Enrolled Strength: <strong>{summary?.studentAttendance?.totalEnrolled || 380}</strong></p>
-                    <p className="text-rose-700">• Absent Today: <strong>{summary?.studentAttendance?.absent || 14} Students</strong></p>
-                    <p className="text-amber-700">• Late Arrivals: <strong>{summary?.studentAttendance?.late || 8} Students</strong></p>
-                  </div>
-                </div>
-
-                {/* Faculty & Staff Attendance Block */}
-                <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/40">
-                  <span className="text-[11px] font-extrabold text-emerald-950 uppercase tracking-wider block mb-1">
-                    Faculty & Teaching Staff
-                  </span>
-                  <div className="flex items-baseline gap-2 mb-1">
-                    <span className="text-2xl font-black text-emerald-950">
-                      {summary?.teacherAttendance?.present || 23}/{summary?.teacherAttendance?.totalTeachers || 24}
-                    </span>
-                    <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded">
-                      {summary?.teacherAttendance?.percentage || 95.8}% Turnout
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-600 font-semibold space-y-0.5">
-                    <p>• Faculty On Leave: <strong>{summary?.teacherAttendance?.onLeave || 1} Member</strong></p>
-                    <p className="text-indigo-800">• Substitutes Arranged: <strong>{summary?.teacherAttendance?.substitutesArranged || 1} Teacher</strong></p>
-                    <p>• Period Coverage: <strong>100% Classes Active</strong></p>
-                  </div>
-                </div>
-
-                {/* Daily Fee Revenue & Security Block */}
-                <div className="p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/40">
-                  <span className="text-[11px] font-extrabold text-indigo-950 uppercase tracking-wider block mb-1">
-                    Daily Fee Collections & Revenue
-                  </span>
-                  <div className="flex items-baseline gap-2 mb-1">
-                    <span className="text-2xl font-black text-indigo-950">
-                      ₹{(summary?.finances?.totalCollectedToday || 25700).toLocaleString('en-IN')}
-                    </span>
-                    <span className="text-[11px] font-bold text-indigo-800 bg-indigo-100 px-2 py-0.5 rounded">
-                      {summary?.finances?.receiptsCount || 3} Receipts
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-600 font-semibold space-y-0.5">
-                    <p>• UPI: ₹{(summary?.finances?.modeBreakdown?.upi || 8500).toLocaleString('en-IN')}</p>
-                    <p>• Cash: ₹{(summary?.finances?.modeBreakdown?.cash || 5200).toLocaleString('en-IN')}</p>
-                    <p>• Online/Bank: ₹{(summary?.finances?.modeBreakdown?.online || 12000).toLocaleString('en-IN')}</p>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* 3. SECTION 2: Class-by-Class Attendance Register */}
-            <div className="mb-6">
-              <div className="flex items-center justify-between mb-2 pb-1 border-b-2 border-slate-200">
-                <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#172B4D]" />
-                  <h2 className="text-xs font-black uppercase tracking-wider text-[#172B4D]">
-                    2. Class-by-Class Student Attendance Register
-                  </h2>
-                </div>
-                <span className="text-[11px] font-bold text-slate-500">
-                  {reportData?.classes?.length || 0} Total Sections Audited
-                </span>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-slate-300">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-[#172B4D] text-white font-bold text-[11px] uppercase tracking-wider">
-                      <th className="py-2 px-3 border-r border-[#29456D]">Sl.</th>
-                      <th className="py-2 px-3 border-r border-[#29456D]">Grade & Sec</th>
-                      <th className="py-2 px-3 border-r border-[#29456D]">Room</th>
-                      <th className="py-2 px-3 border-r border-[#29456D]">Class Teacher</th>
-                      <th className="py-2 px-3 text-center border-r border-[#29456D]">Strength</th>
-                      <th className="py-2 px-3 text-center border-r border-[#29456D]">Present</th>
-                      <th className="py-2 px-3 text-center border-r border-[#29456D]">Absent</th>
-                      <th className="py-2 px-3 text-center border-r border-[#29456D]">Late</th>
-                      <th className="py-2 px-3 text-center">Turnout Rate</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 font-medium">
-                    {reportData?.classes?.map((c, i) => (
-                      <tr key={i} className={i % 2 === 0 ? 'bg-white' : 'bg-slate-50/60'}>
-                        <td className="py-2 px-3 border-r border-slate-200 text-slate-500 font-bold">{i + 1}</td>
-                        <td className="py-2 px-3 border-r border-slate-200 font-bold text-[#172B4D]">
-                          Class {c.standard}-{c.section}
-                        </td>
-                        <td className="py-2 px-3 border-r border-slate-200 text-slate-600 font-mono">{c.roomNumber || '-'}</td>
-                        <td className="py-2 px-3 border-r border-slate-200 text-slate-800">{c.classTeacher}</td>
-                        <td className="py-2 px-3 text-center border-r border-slate-200 font-bold">{c.strength}</td>
-                        <td className="py-2 px-3 text-center border-r border-slate-200 font-bold text-emerald-700">{c.present}</td>
-                        <td className="py-2 px-3 text-center border-r border-slate-200 font-bold text-rose-700">{c.absent}</td>
-                        <td className="py-2 px-3 text-center border-r border-slate-200 text-amber-700 font-bold">{c.late || 0}</td>
-                        <td className="py-2 px-3 text-center font-black">
-                          <span className={`px-2 py-0.5 rounded text-[11px] ${
-                            c.attendancePercentage >= 90 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
-                          }`}>
-                            {c.attendancePercentage}%
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                    {/* Totals Summary Row */}
-                    <tr className="bg-slate-100 font-black text-slate-900 border-t-2 border-slate-400">
-                      <td colSpan={4} className="py-2 px-3 border-r border-slate-300 text-right uppercase tracking-wider">
-                        INSTITUTIONAL TOTALS & AVERAGE:
-                      </td>
-                      <td className="py-2 px-3 text-center border-r border-slate-300">
-                        {summary?.studentAttendance?.totalEnrolled || 380}
-                      </td>
-                      <td className="py-2 px-3 text-center border-r border-slate-300 text-emerald-800">
-                        {summary?.studentAttendance?.present || 358}
-                      </td>
-                      <td className="py-2 px-3 text-center border-r border-slate-300 text-rose-800">
-                        {summary?.studentAttendance?.absent || 14}
-                      </td>
-                      <td className="py-2 px-3 text-center border-r border-slate-300 text-amber-800">
-                        {summary?.studentAttendance?.late || 8}
-                      </td>
-                      <td className="py-2 px-3 text-center text-[#172B4D] font-black">
-                        {summary?.studentAttendance?.percentage || 94.2}%
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* 4. SECTION 3: Today's Absentee Calling Directory */}
-            <div className="mb-6">
-              <div className="flex items-center justify-between mb-2 pb-1 border-b-2 border-slate-200">
-                <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-rose-700" />
-                  <h2 className="text-xs font-black uppercase tracking-wider text-rose-900">
-                    3. Today&apos;s Absentee Master Register & Parent Contact Calling Roster
-                  </h2>
-                </div>
-                <span className="text-[11px] font-bold text-rose-700 bg-rose-50 px-2.5 py-0.5 rounded-md">
-                  {reportData?.absenteesMaster?.length || 0} Students Marked Absent
-                </span>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-rose-200">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-rose-800 text-white font-bold text-[11px] uppercase tracking-wider">
-                      <th className="py-2 px-3 border-r border-rose-700">Sl.</th>
-                      <th className="py-2 px-3 border-r border-rose-700">Roll</th>
-                      <th className="py-2 px-3 border-r border-rose-700">Student Full Name</th>
-                      <th className="py-2 px-3 border-r border-rose-700">Grade & Sec</th>
-                      <th className="py-2 px-3 border-r border-rose-700">Parent / Guardian Name</th>
-                      <th className="py-2 px-3 border-r border-rose-700">Contact Phone Number</th>
-                      <th className="py-2 px-3 border-r border-rose-700">Reason / Remarks</th>
-                      <th className="py-2 px-3 text-center">Follow-up</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-rose-100 font-medium">
-                    {reportData?.absenteesMaster && reportData.absenteesMaster.length > 0 ? (
-                      reportData.absenteesMaster.map((a, i) => (
-                        <tr key={i} className={i % 2 === 0 ? 'bg-white' : 'bg-rose-50/30'}>
-                          <td className="py-2 px-3 border-r border-rose-100 text-slate-500 font-bold">{i + 1}</td>
-                          <td className="py-2 px-3 border-r border-rose-100 font-mono font-bold">{a.rollNumber || '-'}</td>
-                          <td className="py-2 px-3 border-r border-rose-100 font-bold text-slate-900">{a.studentName}</td>
-                          <td className="py-2 px-3 border-r border-rose-100">Class {a.standard}-{a.section}</td>
-                          <td className="py-2 px-3 border-r border-rose-100">{a.parentName || 'Parent'}</td>
-                          <td className="py-2 px-3 border-r border-rose-100 font-mono font-bold text-[#172B4D]">{a.parentPhone || '+91 98765 00000'}</td>
-                          <td className="py-2 px-3 border-r border-rose-100 text-rose-800 font-semibold">{a.reason || 'Uninformed'}</td>
-                          <td className="py-2 px-3 text-center">
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800">
-                              SMS Sent
-                            </span>
-                          </td>
-                        </tr>
-                      ))
+            <div className="p-6 sm:p-10 print:p-0">
+              {/* 1. Official Classic Letterhead Header */}
+              <div className="border-b-4 border-double border-[#172B4D] pb-5 mb-6 relative">
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-3">
+                  <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#172B4D] to-indigo-800 text-white flex items-center justify-center p-2 shadow-md shrink-0 ring-4 ring-indigo-50">
+                    {schoolSettings.schoolLogo ? (
+                      <img src={schoolSettings.schoolLogo} alt="Logo" className="w-full h-full object-contain" />
                     ) : (
-                      <tr>
-                        <td colSpan={8} className="py-4 text-center text-slate-500 font-semibold">
-                          No students absent today. 100% full turnout.
-                        </td>
-                      </tr>
+                      <Building2 className="w-9 h-9 text-amber-300" />
                     )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* 5. SECTION 4: Faculty & Substitute Allocation */}
-            <div className="mb-6">
-              <div className="flex items-center justify-between mb-2 pb-1 border-b-2 border-slate-200">
-                <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-700" />
-                  <h2 className="text-xs font-black uppercase tracking-wider text-emerald-950">
-                    4. Faculty Attendance & Period Substitution Allocations
-                  </h2>
-                </div>
-                <span className="text-[11px] font-bold text-slate-500">
-                  {summary?.teacherAttendance?.present || 23}/{summary?.teacherAttendance?.totalTeachers || 24} Faculty Active
-                </span>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-slate-300">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-[#29456D] text-white font-bold text-[11px] uppercase tracking-wider">
-                      <th className="py-2 px-3 border-r border-[#172B4D]">Sl.</th>
-                      <th className="py-2 px-3 border-r border-[#172B4D]">Emp ID</th>
-                      <th className="py-2 px-3 border-r border-[#172B4D]">Faculty Member Name</th>
-                      <th className="py-2 px-3 border-r border-[#172B4D]">Department / Subject</th>
-                      <th className="py-2 px-3 text-center border-r border-[#172B4D]">Status</th>
-                      <th className="py-2 px-3 text-center border-r border-[#172B4D]">In-Time</th>
-                      <th className="py-2 px-3">Substitute Covering</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 font-medium">
-                    {reportData?.teachers?.slice(0, 8).map((t, i) => (
-                      <tr key={i} className={i % 2 === 0 ? 'bg-white' : 'bg-slate-50/60'}>
-                        <td className="py-2 px-3 border-r border-slate-200 text-slate-500 font-bold">{i + 1}</td>
-                        <td className="py-2 px-3 border-r border-slate-200 font-mono font-bold text-slate-600">{t.empId}</td>
-                        <td className="py-2 px-3 border-r border-slate-200 font-bold text-slate-900">{t.name}</td>
-                        <td className="py-2 px-3 border-r border-slate-200 text-slate-700">{t.dept}</td>
-                        <td className="py-2 px-3 text-center border-r border-slate-200 font-bold">
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            t.status === 'Present' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-                          }`}>
-                            {t.status}
-                          </span>
-                        </td>
-                        <td className="py-2 px-3 text-center border-r border-slate-200 font-mono font-semibold">{t.inTime}</td>
-                        <td className="py-2 px-3 font-semibold text-indigo-900">{t.substitute || 'Regular Teaching Routine'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* 6. Official Institutional Verification & Signature Block */}
-            <div className="mt-10 pt-6 border-t-2 border-slate-300">
-              <div className="grid grid-cols-3 gap-6 text-center text-xs font-bold text-slate-800">
-                <div>
-                  <div className="h-14 flex items-end justify-center pb-1">
-                    <span className="text-[11px] font-mono text-slate-400 italic">[Digital Signature - Verified]</span>
                   </div>
-                  <div className="border-t-2 border-slate-800 pt-1">
-                    <p className="uppercase tracking-wider">Office Superintendent</p>
-                    <p className="text-[10px] text-slate-500 font-normal">Administrative & Records Section</p>
+
+                  <div className="flex-1 text-center">
+                    <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-black uppercase tracking-widest mb-1">
+                      <BadgeCheck className="w-3 h-3 text-amber-600" />
+                      Official Institutional Executive Audit
+                    </div>
+                    <h1 className="text-2xl sm:text-3xl font-black text-[#172B4D] tracking-tight uppercase">
+                      {reportData?.institution?.schoolName || schoolSettings.schoolName}
+                    </h1>
+                    <p className="text-xs sm:text-sm font-extrabold bg-gradient-to-r from-[#172B4D] via-indigo-700 to-teal-700 bg-clip-text text-transparent uppercase tracking-widest mt-0.5">
+                      DAILY INSTITUTIONAL OPERATIONS &amp; ATTENDANCE AUDIT REPORT
+                    </p>
+                    <p className="text-[11px] text-slate-500 font-semibold mt-0.5">
+                      Board: {reportData?.institution?.board || 'CBSE / State Educational Board'} &bull; Session: {reportData?.institution?.academicYear || '2026-2027'}
+                    </p>
+                  </div>
+
+                  <div className="w-16 h-16 rounded-2xl border-2 border-dashed border-amber-400/70 bg-amber-50/40 flex flex-col items-center justify-center text-[10px] text-amber-800 font-black uppercase shrink-0">
+                    <span>School</span>
+                    <span>Seal</span>
                   </div>
                 </div>
 
-                <div>
-                  <div className="h-14 flex items-end justify-center pb-1">
-                    <span className="text-[11px] font-mono text-slate-400 italic">[Daily Attendance Registered]</span>
+                {/* Classic Meta Strip */}
+                <div className="mt-3 flex flex-wrap justify-between items-center gap-2 text-xs font-bold text-slate-700 bg-gradient-to-r from-slate-50 via-blue-50/50 to-emerald-50/50 border border-slate-200 px-4 py-2.5 rounded-xl">
+                  <span className="flex items-center gap-1.5"><Calendar className="w-3.5 h-3.5 text-indigo-600" /> <strong>Date:</strong> {formattedDateTitle}</span>
+                  <span className="flex items-center gap-1.5"><GraduationCap className="w-3.5 h-3.5 text-emerald-600" /> <strong>Session:</strong> {reportData?.institution?.academicYear || '2026-2027'}</span>
+                  <span className="flex items-center gap-1.5"><Clock className="w-3.5 h-3.5 text-amber-600" /> <strong>Generated:</strong> {new Date().toLocaleTimeString()}</span>
+                  <span className="flex items-center gap-1.5"><ShieldCheck className="w-3.5 h-3.5 text-blue-600" /> <strong>Authority:</strong> Principal Office</span>
+                </div>
+              </div>
+
+              {/* 2. SECTION 1: Executive Operations Summary Box (100% Real Data) */}
+              <div className="mb-6">
+                <div className="flex items-center justify-between mb-3 pb-1.5 border-b-2 border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-md bg-gradient-to-tr from-[#172B4D] to-indigo-600" />
+                    <h2 className="text-xs font-black uppercase tracking-wider text-[#172B4D]">
+                      1. Executive Institutional Operations Summary
+                    </h2>
                   </div>
-                  <div className="border-t-2 border-slate-800 pt-1">
-                    <p className="uppercase tracking-wider">Attendance In-Charge</p>
-                    <p className="text-[10px] text-slate-500 font-normal">Academic Faculty Supervisor</p>
-                  </div>
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                    Live Database Verified
+                  </span>
                 </div>
 
-                <div>
-                  <div className="h-14 flex items-end justify-center pb-1">
-                    <div className="border border-slate-400 px-2 py-0.5 rounded text-[10px] text-[#172B4D] font-mono font-black uppercase">
-                      Approved & Signed
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                  {/* Student Attendance Summary Block */}
+                  <div className="p-4 rounded-2xl border-2 border-blue-200 bg-gradient-to-br from-blue-50/70 via-white to-indigo-50/50 shadow-2xs relative overflow-hidden">
+                    <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-600 to-indigo-600" />
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[11px] font-extrabold text-blue-950 uppercase tracking-wider">
+                        Student Attendance
+                      </span>
+                      <Users className="w-4 h-4 text-blue-600" />
+                    </div>
+                    <div className="flex items-baseline gap-2 mb-2">
+                      <span className="text-2xl font-black text-[#172B4D]">
+                        {(summary?.studentAttendance?.markedCount ?? 0) > 0
+                          ? `${summary?.studentAttendance?.percentage ?? 0}%`
+                          : 'Pending'}
+                      </span>
+                      <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full">
+                        {summary?.studentAttendance?.present ?? 0} Present
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-blue-100 overflow-hidden mb-2">
+                      <div
+                        className="h-full bg-gradient-to-r from-blue-600 to-indigo-600 rounded-full"
+                        style={{ width: `${Math.min(100, summary?.studentAttendance?.percentage ?? 0)}%` }}
+                      />
+                    </div>
+                    <div className="text-[11px] text-slate-700 font-semibold space-y-0.5">
+                      <p>&bull; Total Enrolled Strength: <strong>{summary?.studentAttendance?.totalEnrolled ?? 0} Students</strong></p>
+                      <p className="text-rose-700">&bull; Absent Today: <strong>{summary?.studentAttendance?.absent ?? 0} Students</strong></p>
+                      <p className="text-amber-700">&bull; Late Arrivals: <strong>{summary?.studentAttendance?.late ?? 0} Students</strong></p>
                     </div>
                   </div>
-                  <div className="border-t-2 border-slate-800 pt-1">
-                    <p className="uppercase tracking-wider font-black text-[#172B4D]">Principal / Head of Institution</p>
-                    <p className="text-[10px] text-slate-500 font-normal">{schoolSettings.schoolName}</p>
+
+                  {/* Faculty & Staff Attendance Block */}
+                  <div className="p-4 rounded-2xl border-2 border-emerald-200 bg-gradient-to-br from-emerald-50/70 via-white to-teal-50/50 shadow-2xs relative overflow-hidden">
+                    <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-500 to-teal-600" />
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[11px] font-extrabold text-emerald-950 uppercase tracking-wider">
+                        Faculty &amp; Teaching Staff
+                      </span>
+                      <UserCheck className="w-4 h-4 text-emerald-600" />
+                    </div>
+                    <div className="flex items-baseline gap-2 mb-2">
+                      <span className="text-2xl font-black text-emerald-950">
+                        {summary?.teacherAttendance?.present ?? 0}/{summary?.teacherAttendance?.totalTeachers ?? 0}
+                      </span>
+                      <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full">
+                        {summary?.teacherAttendance?.percentage ?? 0}% Present
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-emerald-100 overflow-hidden mb-2">
+                      <div
+                        className="h-full bg-gradient-to-r from-emerald-500 to-teal-600 rounded-full"
+                        style={{ width: `${Math.min(100, summary?.teacherAttendance?.percentage ?? 0)}%` }}
+                      />
+                    </div>
+                    <div className="text-[11px] text-slate-700 font-semibold space-y-0.5">
+                      <p>&bull; On Leave / Absent: <strong>{(summary?.teacherAttendance?.onLeave ?? 0) + (summary?.teacherAttendance?.absent ?? 0)}</strong> (Unmarked: {summary?.teacherAttendance?.unmarked ?? 0})</p>
+                      <p className="text-indigo-800">&bull; Substitutes Arranged: <strong>{summary?.teacherAttendance?.substitutesArranged ?? 0}</strong></p>
+                      <p>&bull; Active Classes: <strong>{summary?.academicOperations?.activeClasses ?? 0}</strong> ({summary?.academicOperations?.periodsScheduled ?? 0} Periods)</p>
+                    </div>
+                  </div>
+
+                  {/* Daily Fee Revenue & Mode Breakdown Block */}
+                  <div className="p-4 rounded-2xl border-2 border-indigo-200 bg-gradient-to-br from-indigo-50/70 via-white to-purple-50/50 shadow-2xs relative overflow-hidden">
+                    <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-500" />
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[11px] font-extrabold text-indigo-950 uppercase tracking-wider">
+                        Daily Fee Collections
+                      </span>
+                      <IndianRupee className="w-4 h-4 text-indigo-600" />
+                    </div>
+                    <div className="flex items-baseline gap-2 mb-2">
+                      <span className="text-2xl font-black text-indigo-950">
+                        {formatCurrency(summary?.finances?.totalCollectedToday ?? 0)}
+                      </span>
+                      <span className="text-[11px] font-bold text-indigo-800 bg-indigo-100 border border-indigo-200 px-2 py-0.5 rounded-full">
+                        {summary?.finances?.receiptsCount ?? 0} Receipt(s)
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-700 font-semibold space-y-0.5">
+                      <p>&bull; Cash: <strong>{formatCurrency(summary?.finances?.modeBreakdown?.cash ?? 0)}</strong> &bull; UPI: <strong>{formatCurrency(summary?.finances?.modeBreakdown?.upi ?? 0)}</strong></p>
+                      <p>&bull; Online/Bank: <strong>{formatCurrency(summary?.finances?.modeBreakdown?.online ?? 0)}</strong> &bull; Card: <strong>{formatCurrency(summary?.finances?.modeBreakdown?.card ?? 0)}</strong></p>
+                      <p className="text-emerald-800">&bull; Session Collected: <strong>{formatCurrency(reportData?.overallFeeLedger?.totalCollected ?? 0)}</strong> ({reportData?.overallFeeLedger?.collectionRate ?? 0}%)</p>
+                    </div>
                   </div>
                 </div>
               </div>
 
-              <div className="mt-6 text-center text-[10px] text-slate-400">
-                Report generated via Qelvora School CRM. Confidential institutional record for internal administrative audit.
+              {/* 2B. SECTION 2: Colorful Fee Collection Graphs & Ledger Analytics */}
+              <div className="mb-6">
+                <div className="flex items-center justify-between mb-3 pb-1.5 border-b-2 border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-md bg-gradient-to-tr from-indigo-600 to-purple-500" />
+                    <h2 className="text-xs font-black uppercase tracking-wider text-[#172B4D]">
+                      2. Fee Collection Analytics &amp; 7-Day Revenue Graphs
+                    </h2>
+                  </div>
+                  <span className="text-[11px] font-bold text-indigo-700">
+                    Session Pending: {formatCurrency(reportData?.overallFeeLedger?.totalPending ?? 0)}
+                  </span>
+                </div>
+                <FeeAnalyticsCharts reportData={reportData} />
+              </div>
+
+              {/* 3. SECTION 3: Class-by-Class Attendance Register */}
+              <div className="mb-6">
+                <div className="flex items-center justify-between mb-2 pb-1.5 border-b-2 border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-md bg-gradient-to-tr from-blue-600 to-cyan-500" />
+                    <h2 className="text-xs font-black uppercase tracking-wider text-[#172B4D]">
+                      3. Class-by-Class Student Attendance Register
+                    </h2>
+                  </div>
+                  <span className="text-[11px] font-bold text-slate-500">
+                    {reportData?.classes?.length ?? 0} Sections Audited
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto rounded-2xl border border-slate-300 shadow-2xs">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-gradient-to-r from-[#172B4D] to-[#29456D] text-white font-bold text-[11px] uppercase tracking-wider">
+                        <th className="py-2.5 px-3 border-r border-white/10">Sl.</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Grade &amp; Sec</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Room</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Class Teacher</th>
+                        <th className="py-2.5 px-3 text-center border-r border-white/10">Strength</th>
+                        <th className="py-2.5 px-3 text-center border-r border-white/10">Present</th>
+                        <th className="py-2.5 px-3 text-center border-r border-white/10">Absent</th>
+                        <th className="py-2.5 px-3 text-center border-r border-white/10">Late</th>
+                        <th className="py-2.5 px-3 text-center">Turnout Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 font-medium">
+                      {reportData?.classes?.map((c, i) => (
+                        <tr key={i} className={i % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'}>
+                          <td className="py-2 px-3 border-r border-slate-200 text-slate-500 font-bold">{i + 1}</td>
+                          <td className="py-2 px-3 border-r border-slate-200 font-bold text-[#172B4D]">
+                            Class {c.standard}-{c.section}
+                          </td>
+                          <td className="py-2 px-3 border-r border-slate-200 text-slate-600 font-mono">{c.roomNumber || '-'}</td>
+                          <td className="py-2 px-3 border-r border-slate-200 text-slate-800">{c.classTeacher}</td>
+                          <td className="py-2 px-3 text-center border-r border-slate-200 font-black text-slate-900">{c.strength}</td>
+                          <td className="py-2 px-3 text-center border-r border-slate-200 font-bold text-emerald-700">{c.present}</td>
+                          <td className="py-2 px-3 text-center border-r border-slate-200 font-bold text-rose-700">{c.absent}</td>
+                          <td className="py-2 px-3 text-center border-r border-slate-200 text-amber-700 font-bold">{c.late ?? 0}</td>
+                          <td className="py-2 px-3 text-center font-black">
+                            {c.isMarked ? (
+                              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
+                                c.attendancePercentage >= 90
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : c.attendancePercentage >= 75
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-rose-50 text-rose-800 border-rose-200'
+                              }`}>
+                                {c.attendancePercentage}%
+                              </span>
+                            ) : (
+                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                                {c.strength > 0 ? 'Pending' : 'Empty'}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                      {/* Totals Summary Row */}
+                      <tr className="bg-gradient-to-r from-slate-100 to-blue-50/70 font-black text-slate-900 border-t-2 border-slate-400">
+                        <td colSpan={4} className="py-2.5 px-3 border-r border-slate-300 text-right uppercase tracking-wider">
+                          INSTITUTIONAL TOTALS &amp; AVERAGE:
+                        </td>
+                        <td className="py-2.5 px-3 text-center border-r border-slate-300">
+                          {summary?.studentAttendance?.totalEnrolled ?? 0}
+                        </td>
+                        <td className="py-2.5 px-3 text-center border-r border-slate-300 text-emerald-800">
+                          {summary?.studentAttendance?.present ?? 0}
+                        </td>
+                        <td className="py-2.5 px-3 text-center border-r border-slate-300 text-rose-800">
+                          {summary?.studentAttendance?.absent ?? 0}
+                        </td>
+                        <td className="py-2.5 px-3 text-center border-r border-slate-300 text-amber-800">
+                          {summary?.studentAttendance?.late ?? 0}
+                        </td>
+                        <td className="py-2.5 px-3 text-center text-[#172B4D] font-black">
+                          {(summary?.studentAttendance?.markedCount ?? 0) > 0
+                            ? `${summary?.studentAttendance?.percentage ?? 0}%`
+                            : 'Pending'}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* 4. SECTION 4: Today's Absentee Calling Directory */}
+              <div className="mb-6">
+                <div className="flex items-center justify-between mb-2 pb-1.5 border-b-2 border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-md bg-gradient-to-tr from-rose-600 to-pink-500" />
+                    <h2 className="text-xs font-black uppercase tracking-wider text-rose-900">
+                      4. Today&apos;s Absentee Master Register &amp; Parent Contact Calling Roster
+                    </h2>
+                  </div>
+                  <span className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-0.5 rounded-full">
+                    {reportData?.absenteesMaster?.length ?? 0} Students Marked Absent
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto rounded-2xl border border-rose-200 shadow-2xs">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-gradient-to-r from-rose-800 to-rose-700 text-white font-bold text-[11px] uppercase tracking-wider">
+                        <th className="py-2.5 px-3 border-r border-white/10">Sl.</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Roll</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Student Full Name</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Grade &amp; Sec</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Parent / Guardian</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Contact Phone</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Reason / Remarks</th>
+                        <th className="py-2.5 px-3 text-center">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-rose-100 font-medium">
+                      {reportData?.absenteesMaster && reportData.absenteesMaster.length > 0 ? (
+                        reportData.absenteesMaster.map((a, i) => (
+                          <tr key={i} className={i % 2 === 0 ? 'bg-white' : 'bg-rose-50/30'}>
+                            <td className="py-2 px-3 border-r border-rose-100 text-slate-500 font-bold">{i + 1}</td>
+                            <td className="py-2 px-3 border-r border-rose-100 font-mono font-bold">{a.rollNumber || '-'}</td>
+                            <td className="py-2 px-3 border-r border-rose-100 font-bold text-slate-900">{a.studentName}</td>
+                            <td className="py-2 px-3 border-r border-rose-100">Class {a.standard}-{a.section}</td>
+                            <td className="py-2 px-3 border-r border-rose-100">{a.parentName || 'Parent'}</td>
+                            <td className="py-2 px-3 border-r border-rose-100 font-mono font-bold text-[#172B4D]">{a.parentPhone || '-'}</td>
+                            <td className="py-2 px-3 border-r border-rose-100 text-rose-800 font-semibold">{a.reason || 'Uninformed'}</td>
+                            <td className="py-2 px-3 text-center">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                                Logged
+                              </span>
+                            </td>
+                          </tr>
+                        ))
+                      ) : (
+                        <tr>
+                          <td colSpan={8} className="py-4 text-center text-slate-500 font-semibold">
+                            {(summary?.studentAttendance?.markedCount ?? 0) > 0
+                              ? 'No students marked absent on this date.'
+                              : 'Attendance has not been marked yet for this date.'}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* 5. SECTION 5: Faculty & Substitute Allocation (Full Roster) */}
+              <div className="mb-6">
+                <div className="flex items-center justify-between mb-2 pb-1.5 border-b-2 border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-md bg-gradient-to-tr from-emerald-600 to-teal-500" />
+                    <h2 className="text-xs font-black uppercase tracking-wider text-emerald-950">
+                      5. Faculty Attendance &amp; Period Substitution Allocations
+                    </h2>
+                  </div>
+                  <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+                    {summary?.teacherAttendance?.present ?? 0}/{summary?.teacherAttendance?.totalTeachers ?? 0} Present ({summary?.teacherAttendance?.unmarked ?? 0} Unmarked)
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto rounded-2xl border border-slate-300 shadow-2xs">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-gradient-to-r from-emerald-800 to-teal-700 text-white font-bold text-[11px] uppercase tracking-wider">
+                        <th className="py-2.5 px-3 border-r border-white/10">Sl.</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Emp ID</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Faculty Member Name</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Department / Assigned</th>
+                        <th className="py-2.5 px-3 text-center border-r border-white/10">Status</th>
+                        <th className="py-2.5 px-3 text-center border-r border-white/10">In-Time</th>
+                        <th className="py-2.5 px-3">Substitute Covering</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 font-medium">
+                      {reportData?.teachers && reportData.teachers.length > 0 ? (
+                        reportData.teachers.map((t, i) => (
+                          <tr key={i} className={i % 2 === 0 ? 'bg-white' : 'bg-emerald-50/20'}>
+                            <td className="py-2 px-3 border-r border-slate-200 text-slate-500 font-bold">{i + 1}</td>
+                            <td className="py-2 px-3 border-r border-slate-200 font-mono font-bold text-slate-600">{t.empId}</td>
+                            <td className="py-2 px-3 border-r border-slate-200 font-bold text-slate-900">{t.name}</td>
+                            <td className="py-2 px-3 border-r border-slate-200 text-slate-700">{t.dept}</td>
+                            <td className="py-2 px-3 text-center border-r border-slate-200 font-bold">
+                              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                t.status === 'Present'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : t.status === 'Absent'
+                                  ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                  : t.status === 'Leave'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}>
+                                {t.status}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-center border-r border-slate-200 font-mono font-semibold">{t.inTime}</td>
+                            <td className="py-2 px-3 font-semibold text-indigo-900">{t.substitute || 'Regular Teaching Routine'}</td>
+                          </tr>
+                        ))
+                      ) : (
+                        <tr>
+                          <td colSpan={7} className="py-4 text-center text-slate-500 font-semibold">
+                            No faculty records found.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* 6. SECTION 6: Today's Fee Collection Receipts Ledger */}
+              <div className="mb-6">
+                <div className="flex items-center justify-between mb-2 pb-1.5 border-b-2 border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-md bg-gradient-to-tr from-amber-500 to-indigo-600" />
+                    <h2 className="text-xs font-black uppercase tracking-wider text-indigo-950">
+                      6. Daily Fee Collection Receipts Register
+                    </h2>
+                  </div>
+                  <span className="text-[11px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-full">
+                    {formatCurrency(summary?.finances?.totalCollectedToday ?? 0)} ({reportData?.feeReceipts?.length ?? 0} Receipt(s))
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto rounded-2xl border border-indigo-200 shadow-2xs">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-gradient-to-r from-indigo-900 to-indigo-700 text-white font-bold text-[11px] uppercase tracking-wider">
+                        <th className="py-2.5 px-3 border-r border-white/10">Receipt #</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Student Name</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Class</th>
+                        <th className="py-2.5 px-3 border-r border-white/10">Fee Particulars</th>
+                        <th className="py-2.5 px-3 text-center border-r border-white/10">Mode</th>
+                        <th className="py-2.5 px-3 text-right">Amount (₹)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-indigo-100 font-medium">
+                      {reportData?.feeReceipts && reportData.feeReceipts.length > 0 ? (
+                        reportData.feeReceipts.map((r, i) => (
+                          <tr key={i} className={i % 2 === 0 ? 'bg-white' : 'bg-indigo-50/20'}>
+                            <td className="py-2 px-3 border-r border-indigo-100 font-mono font-bold text-indigo-900">{r.receiptNumber}</td>
+                            <td className="py-2 px-3 border-r border-indigo-100 font-bold text-slate-900">{r.studentName}</td>
+                            <td className="py-2 px-3 border-r border-indigo-100">{r.standard}-{r.section}</td>
+                            <td className="py-2 px-3 border-r border-indigo-100 text-slate-600">{r.head}</td>
+                            <td className="py-2 px-3 text-center border-r border-indigo-100">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 uppercase">
+                                {r.mode}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-right font-black text-emerald-700">{formatCurrency(r.amount)}</td>
+                          </tr>
+                        ))
+                      ) : (
+                        <tr>
+                          <td colSpan={6} className="py-4 text-center text-slate-500 font-semibold">
+                            No fee receipts recorded on {reportData?.date || selectedDate}.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* 7. Official Institutional Verification & Signature Block */}
+              <div className="mt-10 pt-6 border-t-2 border-slate-300">
+                <div className="grid grid-cols-3 gap-6 text-center text-xs font-bold text-slate-800">
+                  <div>
+                    <div className="h-14 flex items-end justify-center pb-1">
+                      <span className="text-[11px] font-mono text-slate-400 italic">[Office Verification]</span>
+                    </div>
+                    <div className="border-t-2 border-slate-800 pt-1">
+                      <p className="uppercase tracking-wider">Office Superintendent</p>
+                      <p className="text-[10px] text-slate-500 font-normal">Administrative &amp; Records Section</p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="h-14 flex items-end justify-center pb-1">
+                      <span className="text-[11px] font-mono text-slate-400 italic">[Attendance Audit]</span>
+                    </div>
+                    <div className="border-t-2 border-slate-800 pt-1">
+                      <p className="uppercase tracking-wider">Attendance In-Charge</p>
+                      <p className="text-[10px] text-slate-500 font-normal">Academic Faculty Supervisor</p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="h-14 flex items-end justify-center pb-1">
+                      <div className="border border-amber-400 bg-amber-50 px-2.5 py-0.5 rounded text-[10px] text-[#172B4D] font-mono font-black uppercase">
+                        Principal Seal &amp; Sign
+                      </div>
+                    </div>
+                    <div className="border-t-2 border-slate-800 pt-1">
+                      <p className="uppercase tracking-wider font-black text-[#172B4D]">Principal / Head of Institution</p>
+                      <p className="text-[10px] text-slate-500 font-normal">{reportData?.institution?.schoolName || schoolSettings.schoolName}</p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-6 text-center text-[10px] text-slate-400">
+                  Report generated via Qelvora School ERP. Live database record for internal administrative audit.
+                </div>
               </div>
             </div>
-
           </div>
         ) : (
           /* ================================================================= */
-          /* VIEW 2: INTERACTIVE ANALYTICS DASHBOARD WITH TABBED PANELS        */
+          /* VIEW 2: INTERACTIVE ANALYTICS DASHBOARD WITH COLORFUL FEE GRAPHS  */
           /* ================================================================= */
           <div>
-            {/* ── 4 EXECUTIVE KPI CARDS ── */}
+            {/* ── 4 EXECUTIVE KPI CARDS (100% REAL DATA) ── */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
               {/* Card 1: Student Attendance */}
-              <div className="bg-white rounded-2xl p-4 border-2 border-blue-200/90 shadow-2xs hover:shadow-md hover:border-blue-400 transition-all relative overflow-hidden group">
-                <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 to-indigo-600" />
+              <div className="bg-gradient-to-br from-white via-blue-50/40 to-indigo-50/40 rounded-2xl p-4 border-2 border-blue-200/90 shadow-2xs hover:shadow-md hover:border-blue-400 transition-all relative overflow-hidden group">
+                <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-blue-500 to-indigo-600" />
                 <div className="flex justify-between items-start mb-2">
-                  <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">Student Attendance</span>
-                  <div className="p-2 rounded-xl bg-blue-50 text-blue-700 border border-blue-100"><Users className="w-4 h-4" /></div>
+                  <span className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">Student Attendance</span>
+                  <div className="p-2 rounded-xl bg-blue-100 text-blue-700 border border-blue-200"><Users className="w-4 h-4" /></div>
                 </div>
                 <div className="flex items-baseline gap-2 mb-1">
-                  <span className="text-2xl sm:text-3xl font-black text-[#172B4D]">{summary?.studentAttendance?.percentage || 97.9}%</span>
-                  <span className="text-xs font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">{summary?.studentAttendance?.present || 379} Present</span>
+                  <span className="text-2xl sm:text-3xl font-black text-[#172B4D]">
+                    {(summary?.studentAttendance?.markedCount ?? 0) > 0
+                      ? `${summary?.studentAttendance?.percentage ?? 0}%`
+                      : 'Pending'}
+                  </span>
+                  <span className="text-xs font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+                    {summary?.studentAttendance?.present ?? 0} Present
+                  </span>
                 </div>
                 <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden mb-2.5 mt-2">
-                  <div className="h-full bg-gradient-to-r from-blue-600 to-indigo-600 rounded-full transition-all duration-500" style={{ width: `${Math.min(100, summary?.studentAttendance?.percentage || 97.9)}%` }} />
+                  <div className="h-full bg-gradient-to-r from-blue-600 to-indigo-600 rounded-full transition-all duration-500" style={{ width: `${Math.min(100, summary?.studentAttendance?.percentage ?? 0)}%` }} />
                 </div>
-                <div className="flex justify-between items-center text-[11px] font-semibold pt-2 border-t border-slate-100">
+                <div className="flex justify-between items-center text-[11px] font-semibold pt-2 border-t border-slate-200/70">
                   <span className="text-rose-600 font-bold flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                    {summary?.studentAttendance?.absent || 8} Absent
+                    {summary?.studentAttendance?.absent ?? 0} Absent
                   </span>
                   <span className="text-amber-600 font-bold flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                    {summary?.studentAttendance?.late || 0} Late
+                    {summary?.studentAttendance?.late ?? 0} Late
                   </span>
-                  <span className="text-slate-500 font-bold">Total: {summary?.studentAttendance?.totalEnrolled || 387}</span>
+                  <span className="text-slate-600 font-bold">Total: {summary?.studentAttendance?.totalEnrolled ?? 0}</span>
                 </div>
               </div>
 
               {/* Card 2: Faculty & Staff */}
-              <div className="bg-white rounded-2xl p-4 border-2 border-emerald-200/90 shadow-2xs hover:shadow-md hover:border-emerald-400 transition-all relative overflow-hidden group">
-                <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-500 to-teal-600" />
+              <div className="bg-gradient-to-br from-white via-emerald-50/40 to-teal-50/40 rounded-2xl p-4 border-2 border-emerald-200/90 shadow-2xs hover:shadow-md hover:border-emerald-400 transition-all relative overflow-hidden group">
+                <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-emerald-500 to-teal-600" />
                 <div className="flex justify-between items-start mb-2">
-                  <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">Faculty & Staff</span>
-                  <div className="p-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-100"><UserCheck className="w-4 h-4" /></div>
+                  <span className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">Faculty &amp; Staff</span>
+                  <div className="p-2 rounded-xl bg-emerald-100 text-emerald-700 border border-emerald-200"><UserCheck className="w-4 h-4" /></div>
                 </div>
                 <div className="flex items-baseline gap-2 mb-1">
-                  <span className="text-2xl sm:text-3xl font-black text-[#172B4D]">{summary?.teacherAttendance?.present || 5}/{summary?.teacherAttendance?.totalTeachers || 6}</span>
-                  <span className="text-xs font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">{summary?.teacherAttendance?.percentage || 83.3}% Turnout</span>
+                  <span className="text-2xl sm:text-3xl font-black text-[#172B4D]">
+                    {summary?.teacherAttendance?.present ?? 0}/{summary?.teacherAttendance?.totalTeachers ?? 0}
+                  </span>
+                  <span className="text-xs font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+                    {summary?.teacherAttendance?.percentage ?? 0}% Present
+                  </span>
                 </div>
                 <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden mb-2.5 mt-2">
-                  <div className="h-full bg-gradient-to-r from-emerald-500 to-teal-600 rounded-full transition-all duration-500" style={{ width: `${Math.min(100, summary?.teacherAttendance?.percentage || 83.3)}%` }} />
+                  <div className="h-full bg-gradient-to-r from-emerald-500 to-teal-600 rounded-full transition-all duration-500" style={{ width: `${Math.min(100, summary?.teacherAttendance?.percentage ?? 0)}%` }} />
                 </div>
-                <div className="flex justify-between items-center text-[11px] font-semibold pt-2 border-t border-slate-100">
+                <div className="flex justify-between items-center text-[11px] font-semibold pt-2 border-t border-slate-200/70">
                   <span className="text-rose-600 font-bold flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                    {summary?.teacherAttendance?.absent || summary?.teacherAttendance?.onLeave || 1} Absent
+                    {(summary?.teacherAttendance?.absent ?? 0) + (summary?.teacherAttendance?.onLeave ?? 0)} Absent/Leave
                   </span>
                   <span className="text-indigo-600 font-bold flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
-                    {summary?.teacherAttendance?.substitutesArranged || 1} Substituted
+                    {summary?.teacherAttendance?.substitutesArranged ?? 0} Substituted
                   </span>
                 </div>
               </div>
 
               {/* Card 3: Fee Collection */}
-              <div className="bg-white rounded-2xl p-4 border-2 border-indigo-200/90 shadow-2xs hover:shadow-md hover:border-indigo-400 transition-all relative overflow-hidden group">
-                <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-indigo-500 to-purple-600" />
+              <div className="bg-gradient-to-br from-white via-indigo-50/40 to-purple-50/40 rounded-2xl p-4 border-2 border-indigo-200/90 shadow-2xs hover:shadow-md hover:border-indigo-400 transition-all relative overflow-hidden group">
+                <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500" />
                 <div className="flex justify-between items-start mb-2">
-                  <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">Fee Collection Today</span>
-                  <div className="p-2 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-100"><IndianRupee className="w-4 h-4" /></div>
+                  <span className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">Fee Collection Today</span>
+                  <div className="p-2 rounded-xl bg-indigo-100 text-indigo-700 border border-indigo-200"><IndianRupee className="w-4 h-4" /></div>
                 </div>
                 <div className="flex items-baseline gap-1.5 mb-1">
-                  <span className="text-2xl sm:text-3xl font-black text-[#172B4D]">₹{(summary?.finances?.totalCollectedToday || 25700).toLocaleString('en-IN')}</span>
+                  <span className="text-2xl sm:text-3xl font-black text-[#172B4D]">
+                    {formatCurrency(summary?.finances?.totalCollectedToday ?? 0)}
+                  </span>
                 </div>
-                <div className="text-[11px] text-slate-500 font-medium mb-2">{summary?.finances?.receiptsCount || 3} Receipts processed today</div>
-                <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-blue-50 text-blue-800 border border-blue-200">UPI: ₹{(summary?.finances?.modeBreakdown?.upi || 8500).toLocaleString('en-IN')}</span>
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-emerald-50 text-emerald-800 border border-emerald-200">Cash: ₹{(summary?.finances?.modeBreakdown?.cash || 5200).toLocaleString('en-IN')}</span>
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-purple-50 text-purple-800 border border-purple-200">Online: ₹{(summary?.finances?.modeBreakdown?.online || 12000).toLocaleString('en-IN')}</span>
+                <div className="text-[11px] text-slate-500 font-medium mb-2">{summary?.finances?.receiptsCount ?? 0} Receipt(s) processed today</div>
+                <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-200/70">
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-emerald-50 text-emerald-800 border border-emerald-200">Cash: {formatCurrency(summary?.finances?.modeBreakdown?.cash ?? 0)}</span>
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-blue-50 text-blue-800 border border-blue-200">UPI: {formatCurrency(summary?.finances?.modeBreakdown?.upi ?? 0)}</span>
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-purple-50 text-purple-800 border border-purple-200">Online: {formatCurrency(summary?.finances?.modeBreakdown?.online ?? 0)}</span>
                 </div>
               </div>
 
               {/* Card 4: Operations & Gate */}
-              <div className="bg-white rounded-2xl p-4 border-2 border-amber-200/90 shadow-2xs hover:shadow-md hover:border-amber-400 transition-all relative overflow-hidden group">
-                <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500 to-orange-500" />
+              <div className="bg-gradient-to-br from-white via-amber-50/40 to-orange-50/40 rounded-2xl p-4 border-2 border-amber-200/90 shadow-2xs hover:shadow-md hover:border-amber-400 transition-all relative overflow-hidden group">
+                <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-amber-500 to-orange-500" />
                 <div className="flex justify-between items-start mb-2">
-                  <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">Operations & Gate</span>
-                  <div className="p-2 rounded-xl bg-amber-50 text-amber-700 border border-amber-100"><ShieldCheck className="w-4 h-4" /></div>
+                  <span className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">Operations &amp; Gate</span>
+                  <div className="p-2 rounded-xl bg-amber-100 text-amber-700 border border-amber-200"><ShieldCheck className="w-4 h-4" /></div>
                 </div>
                 <div className="flex items-baseline gap-2 mb-1">
-                  <span className="text-2xl sm:text-3xl font-black text-[#172B4D]">{summary?.academicOperations?.periodsConducted || 76}/{summary?.academicOperations?.periodsScheduled || 78}</span>
+                  <span className="text-2xl sm:text-3xl font-black text-[#172B4D]">
+                    {summary?.academicOperations?.periodsConducted ?? 0}/{summary?.academicOperations?.periodsScheduled ?? 0}
+                  </span>
                   <span className="text-[11px] font-bold text-slate-500">Periods</span>
                 </div>
                 <div className="flex items-center gap-1.5 text-xs text-emerald-700 font-bold mb-2">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span>Gate & Biometrics Active</span>
+                  <span>Pending Dues: {formatCurrency(reportData?.overallFeeLedger?.totalPending ?? 0)}</span>
                 </div>
-                <div className="flex justify-between items-center text-[11px] text-slate-500 font-semibold pt-2 border-t border-slate-100">
-                  <span className="font-bold text-slate-700">{summary?.safePickup?.studentsDeparted || 48} Safe Departures</span>
-                  <span className="text-indigo-700 font-bold bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">{summary?.academicOperations?.activeClasses || 13} Classes</span>
+                <div className="flex justify-between items-center text-[11px] text-slate-600 font-semibold pt-2 border-t border-slate-200/70">
+                  <span className="font-bold text-slate-700">{summary?.safePickup?.studentsDeparted ?? 0} Safe Pickups</span>
+                  <span className="text-indigo-700 font-bold bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">{summary?.academicOperations?.activeClasses ?? 0} Classes</span>
                 </div>
               </div>
+            </div>
+
+            {/* ── COLORFUL FEE ANALYTICS GRAPHS ROW ── */}
+            <div className="mb-6">
+              <FeeAnalyticsCharts reportData={reportData} />
             </div>
 
             {/* ── TABS BAR ── */}
@@ -1294,17 +1674,23 @@ export default function DailyReportsPage() {
                           <td className="py-3.5 px-3 text-center font-black text-rose-600">{cls.absent}</td>
                           <td className="py-3.5 px-3 text-center font-black text-amber-600">{cls.late || 0}</td>
                           <td className="py-3.5 px-4 font-black">
-                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-black border ${
-                              cls.attendancePercentage >= 95
-                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                : cls.attendancePercentage >= 85
-                                ? 'bg-blue-50 text-blue-800 border-blue-200'
-                                : cls.attendancePercentage >= 75
-                                ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                : 'bg-rose-50 text-rose-800 border-rose-200'
-                            }`}>
-                              {cls.attendancePercentage}%
-                            </span>
+                            {cls.isMarked ? (
+                              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-black border ${
+                                cls.attendancePercentage >= 95
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : cls.attendancePercentage >= 85
+                                  ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                  : cls.attendancePercentage >= 75
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-rose-50 text-rose-800 border-rose-200'
+                              }`}>
+                                {cls.attendancePercentage}%
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                                {cls.strength > 0 ? 'Pending' : 'Empty'}
+                              </span>
+                            )}
                           </td>
                           <td className="py-3.5 px-4 text-right">
                             {cls.absent > 0 ? (
@@ -1432,42 +1818,87 @@ export default function DailyReportsPage() {
               </div>
             )}
 
-            {/* ── TAB 4: FINANCES ── */}
+            {/* ── TAB 4: FINANCES (WITH CLASS-WISE COLLECTION VS PENDING BARS) ── */}
             {activeTab === 'finances' && (
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-[#EFF4FA] text-[#172B4D] font-black uppercase tracking-wider text-[11px] border-b border-slate-200">
-                      <tr>
-                        <th className="py-3.5 px-4">Receipt #</th>
-                        <th className="py-3.5 px-4">Student Name</th>
-                        <th className="py-3.5 px-3">Class</th>
-                        <th className="py-3.5 px-4">Fee Head</th>
-                        <th className="py-3.5 px-3 text-center">Payment Mode</th>
-                        <th className="py-3.5 px-4 text-right">Amount (₹)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                      {filteredReceipts.map((rcp, idx) => (
-                        <tr key={idx} className="hover:bg-slate-50">
-                          <td className="py-3.5 px-4 font-mono font-black text-[#172B4D]">{rcp.receiptNumber}</td>
-                          <td className="py-3.5 px-4 font-bold text-slate-900">{rcp.studentName}</td>
-                          <td className="py-3.5 px-3">
-                            <span className="bg-slate-100 px-2 py-0.5 rounded font-bold text-slate-800">
-                              {rcp.standard}-{rcp.section || 'A'}
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-4">{rcp.head || 'Tuition Fee'}</td>
-                          <td className="py-3.5 px-3 text-center font-black uppercase">
-                            <span className="px-2 py-0.5 rounded-md text-[10px] bg-slate-100 text-slate-800 border border-slate-200 font-bold">
-                              {rcp.mode || rcp.primaryMode || 'UPI'}
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-4 text-right font-black text-slate-900">₹{(rcp.amount || rcp.paidAmount || 0).toLocaleString('en-IN')}</td>
+              <div className="space-y-5">
+                {reportData?.overallFeeLedger?.classFeeBreakdown?.length > 0 && (
+                  <div className="bg-white rounded-2xl border border-indigo-200 p-4 shadow-2xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                      <div>
+                        <h3 className="text-xs font-black uppercase tracking-wider text-[#172B4D]">
+                          Class-wise Fee Collection vs Pending Dues ({reportData.overallFeeLedger.academicYear})
+                        </h3>
+                        <p className="text-[11px] text-slate-500">Real fee recovery progress across enrolled sections</p>
+                      </div>
+                      <span className="text-xs font-black text-indigo-800 bg-indigo-50 px-2.5 py-1 rounded-lg border border-indigo-200">
+                        Prev Year Outstanding: {formatCurrency(reportData.overallFeeLedger.previousYearOutstanding)}
+                      </span>
+                    </div>
+                    <div className="space-y-2.5">
+                      {reportData.overallFeeLedger.classFeeBreakdown.map((cf, i) => {
+                        const demand = Math.max(1, Number(cf.totalPaid || 0) + Number(cf.totalDue || 0));
+                        const paidPct = Math.round((Number(cf.totalPaid || 0) / demand) * 100);
+                        return (
+                          <div key={i} className="space-y-1">
+                            <div className="flex justify-between text-[11px] font-bold">
+                              <span className="text-[#172B4D]">{cf.standard}-{cf.section} ({cf.totalStudents} students)</span>
+                              <span>
+                                <span className="text-emerald-700">Paid {formatCurrency(cf.totalPaid)}</span>
+                                <span className="text-slate-400 mx-1">/</span>
+                                <span className="text-rose-700">Due {formatCurrency(cf.totalDue)}</span>
+                              </span>
+                            </div>
+                            <div className="w-full h-2.5 bg-rose-100 rounded-full overflow-hidden flex">
+                              <div className="h-full bg-gradient-to-r from-emerald-500 to-teal-500" style={{ width: `${paidPct}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#EFF4FA] text-[#172B4D] font-black uppercase tracking-wider text-[11px] border-b border-slate-200">
+                        <tr>
+                          <th className="py-3.5 px-4">Receipt #</th>
+                          <th className="py-3.5 px-4">Student Name</th>
+                          <th className="py-3.5 px-3">Class</th>
+                          <th className="py-3.5 px-4">Fee Head</th>
+                          <th className="py-3.5 px-3 text-center">Payment Mode</th>
+                          <th className="py-3.5 px-4 text-right">Amount (₹)</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
+                        {filteredReceipts.length > 0 ? filteredReceipts.map((rcp, idx) => (
+                          <tr key={idx} className="hover:bg-slate-50">
+                            <td className="py-3.5 px-4 font-mono font-black text-[#172B4D]">{rcp.receiptNumber}</td>
+                            <td className="py-3.5 px-4 font-bold text-slate-900">{rcp.studentName}</td>
+                            <td className="py-3.5 px-3">
+                              <span className="bg-slate-100 px-2 py-0.5 rounded font-bold text-slate-800">
+                                {rcp.standard}-{rcp.section || 'A'}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4">{rcp.head || 'Tuition Fee'}</td>
+                            <td className="py-3.5 px-3 text-center font-black uppercase">
+                              <span className="px-2 py-0.5 rounded-md text-[10px] bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
+                                {rcp.mode || rcp.primaryMode || 'Cash'}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-black text-emerald-700">{formatCurrency(rcp.amount ?? rcp.paidAmount ?? 0)}</td>
+                          </tr>
+                        )) : (
+                          <tr>
+                            <td colSpan={6} className="py-6 text-center text-slate-500 font-semibold">
+                              No fee receipts recorded on {reportData?.date || selectedDate}.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             )}
@@ -1542,11 +1973,17 @@ export default function DailyReportsPage() {
                       </div>
                     ))}
                   </div>
-                ) : (
+                ) : selectedClassModal.isMarked ? (
                   <div className="py-8 text-center text-slate-500 bg-emerald-50/40 rounded-2xl border border-emerald-100 p-6">
                     <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto mb-2" />
                     <span className="text-sm font-black text-emerald-950 block">100% Full Attendance Verified</span>
-                    <span className="text-xs text-slate-600 mt-1 block font-medium">All {selectedClassModal.strength} students in Class {selectedClassModal.standard}-{selectedClassModal.section} are present on time under {selectedClassModal.classTeacher}.</span>
+                    <span className="text-xs text-slate-600 mt-1 block font-medium">All {selectedClassModal.strength} students in Class {selectedClassModal.standard}-{selectedClassModal.section} are present under {selectedClassModal.classTeacher}.</span>
+                  </div>
+                ) : (
+                  <div className="py-8 text-center text-slate-500 bg-slate-50 rounded-2xl border border-slate-200 p-6">
+                    <Clock className="w-10 h-10 text-amber-500 mx-auto mb-2" />
+                    <span className="text-sm font-black text-slate-800 block">Attendance Marking Pending</span>
+                    <span className="text-xs text-slate-600 mt-1 block font-medium">Attendance has not been submitted yet for Class {selectedClassModal.standard}-{selectedClassModal.section} ({selectedClassModal.strength} enrolled).</span>
                   </div>
                 )}
               </div>
